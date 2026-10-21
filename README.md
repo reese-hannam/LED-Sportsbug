@@ -7,6 +7,10 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 
 ![What the panel shows](docs/panel-gallery.png)
 
+### Watch it in action
+
+[![LED Sportsbug demo video](https://img.youtube.com/vi/D806tV21MXU/maxresdefault.jpg)](https://youtu.be/D806tV21MXU)
+
 **What it does**
 
 - **Live score bugs** for NFL, MLB and college football: score, clock, down and
@@ -79,10 +83,12 @@ About 30 minutes, most of it the Pi compiling on its own.
 ### 1. Flash the SD card
 
 Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/) and choose
-**Raspberry Pi OS (64-bit) Lite**, Bookworm or newer. The code needs Python
-3.10 or later.
+**Raspberry Pi OS (64-bit) Lite**, Bookworm or newer. It's under
+**Raspberry Pi OS (other)**. The code needs Python 3.10 or later, which these
+versions include.
 
-Before writing, open **Edit settings** (the OS customisation screen) and set:
+Imager then offers to customise the OS before writing (in older versions,
+click **Edit settings** when it asks). Set:
 
 | Setting | Value |
 |---|---|
@@ -94,11 +100,15 @@ Before writing, open **Edit settings** (the OS customisation screen) and set:
 ### 2. Install
 
 Put the card in the Pi, connect the panel, and power both on. Wait a minute or
-two for the first boot, then from a computer on the same network:
+two for the first boot. Then, from a computer on the same network, open
+Terminal (Mac or Linux) or PowerShell (Windows) and connect to the Pi:
 
 ```bash
 ssh sportsbug@sportsbug.local
 ```
+
+The first time, it asks whether to trust the Pi: type `yes`. Then enter the
+password you set in Imager. Nothing appears as you type it; that's normal.
 
 Then on the Pi:
 
@@ -122,9 +132,10 @@ The installer:
 9. runs a self-check
 10. installs the service that starts the panel on boot
 
-**If your SSH connection drops, the install keeps going.** Run the same
-command again to reconnect to it. If the Pi restarts partway through, run it
-again and it picks up from the last finished step.
+**If your SSH connection drops, the install keeps going.** Reconnect with
+`ssh`, then run `cd ~/led-sports-bug && sudo bash deploy/install-pi.sh` again
+to watch it. If the Pi restarts partway through, the same command picks up
+from the last finished step.
 
 When it's done:
 
@@ -134,8 +145,15 @@ sudo reboot
 
 ### 3. Check the panel lights
 
+The reboot disconnects you. Wait a minute, reconnect with
+`ssh sportsbug@sportsbug.local`, and run the panel test. The panel software
+starts by itself after the reboot, so stop it first, then start it again
+when the test is done:
+
 ```bash
+sudo systemctl stop sportsbug
 sudo ~/led-sports-bug/.venv/bin/python ~/led-sports-bug/tools/paneltest.py
+sudo systemctl start sportsbug
 ```
 
 You should see red, green, blue and white, then a one-pixel border around the

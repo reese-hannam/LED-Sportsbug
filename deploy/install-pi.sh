@@ -359,7 +359,7 @@ power_report
 
 cat <<EOF
 
-$(printf '\033[1m== Done. Two commands left\033[0m')
+$(printf '\033[1m== Done. A few steps left\033[0m')
 
     sudo reboot
 
@@ -367,9 +367,12 @@ $(printf '\033[1m== Done. Two commands left\033[0m')
   reserving a CPU core both only take effect on a fresh boot, and the panel
   will not start while the sound module still holds the PWM hardware.
 
-  Then prove the panel actually lights up:
+  Then reconnect and prove the panel actually lights up. The service starts
+  on boot and holds the panel, so stop it for the test and start it after:
 
+    sudo systemctl stop sportsbug
     sudo $REPO_DIR/.venv/bin/python $REPO_DIR/tools/paneltest.py
+    sudo systemctl start sportsbug
 
   You should see red, green, blue, white, a clean border, then OK. That is
   the only check that proves anything is lit -- the service can report
