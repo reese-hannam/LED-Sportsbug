@@ -36,12 +36,13 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 
 1. [Parts](#parts)
 2. [Wiring and power](#wiring-and-power)
-3. [Install on the Pi](#install-on-the-pi)
-4. [Using it](#using-it)
-5. [How it works](#how-it-works)
-6. [Troubleshooting](#troubleshooting)
-7. [Running it on a laptop](#running-it-on-a-laptop-no-hardware)
-8. [Project layout](#project-layout)
+3. [Enclosure](#enclosure)
+4. [Install on the Pi](#install-on-the-pi)
+5. [Using it](#using-it)
+6. [How it works](#how-it-works)
+7. [Troubleshooting](#troubleshooting)
+8. [Running it on a laptop](#running-it-on-a-laptop-no-hardware)
+9. [Project layout](#project-layout)
 
 ---
 
@@ -56,6 +57,7 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 | Pi power | Its own **5 V, 2.5 A** USB supply | Don't share it with the panels. See below. |
 | Storage | 8 GB+ microSD | |
 | Cables | The HUB75 ribbons and power harness that come with the panels | |
+| Enclosure (optional) | 3D-printed | See [Enclosure](#enclosure) |
 
 ## Wiring and power
 
@@ -73,6 +75,21 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
   draw pulls the shared 5 V rail below what the Pi needs, and the Pi resets. A
   bigger shared supply doesn't fix this. A separate supply does. Check with
   `vcgencmd get_throttled` on the Pi: `0x0` means the power is clean.
+
+## Enclosure
+
+The print files are in [`LED Panel Enclosure/`](LED%20Panel%20Enclosure/):
+
+| File | What it is |
+|---|---|
+| `LED Panel Left.stl` | Frame for the left panel, 191 × 191 × 30 mm |
+| `LED Panel Right.stl` | Frame for the right panel, 191 × 191 × 30 mm |
+| `Back Plate.stl` | Back plate, 191 × 191 × 3 mm |
+| `LED Panel Enclosure.3mf` | All three parts set up in Bambu Studio, one per plate |
+
+Each part needs a bed of at least 191 × 191 mm. They were printed on a Bambu
+Lab A1 in PLA: 0.4 mm nozzle, 0.28 mm layers, 15% infill, tree supports. With
+another slicer or printer, use the STL files.
 
 ---
 
@@ -414,6 +431,7 @@ app/
   web/               control center (server.py + static/index.html)
 assets/fonts/        BDF bitmap fonts
 assets/logos/        team logos (downloaded at install; add your own in _custom/)
+LED Panel Enclosure/ 3D-printed enclosure (STL and Bambu Studio 3MF)
 deploy/              Pi installer, systemd service, panel settings, push script
 tools/               panel test, self-check, logo download, game recorder, preview
 ```
