@@ -24,8 +24,10 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
   labelled with your team name.
 - **Upcoming games** with kickoff time and the betting spread, when nothing
   is live.
-- **Lifestyle mode**: a clock, the weather, a message, countdowns, or a custom
-  dashboard, for when it isn't game day.
+- **The wall**: clock faces for when it isn't game day. Start from a template
+  or arrange widgets yourself: clocks in four typefaces, the date, a month
+  calendar, weather and forecast, countdowns, a message, and a live score for
+  your team. Faces take turns on the wall.
 - **Broadcast delay**, so the panel never spoils a play before your TV shows it.
 - **Portable**: at a new house it starts its own Wi-Fi hotspot, and you join
   the local network from your phone.
@@ -39,10 +41,11 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 3. [Enclosure](#enclosure)
 4. [Install on the Pi](#install-on-the-pi)
 5. [Using it](#using-it)
-6. [How it works](#how-it-works)
-7. [Troubleshooting](#troubleshooting)
-8. [Running it on a laptop](#running-it-on-a-laptop-no-hardware)
-9. [Project layout](#project-layout)
+6. [Versions](#versions)
+7. [How it works](#how-it-works)
+8. [Troubleshooting](#troubleshooting)
+9. [Running it on a laptop](#running-it-on-a-laptop-no-hardware)
+10. [Project layout](#project-layout)
 
 ---
 
@@ -203,16 +206,37 @@ before the restart.
 ## Using it
 
 Everything is set from the control center. Your settings are saved on the Pi
-in `config.json` and survive restarts.
+in `config.v2.json` and survive restarts.
 
 | Tab | What's there |
 |---|---|
-| **Main** | Which sports to show; upcoming games (rows or matchup layout, and whether they cycle while other games are live); seconds per screen, brightness, team logos; broadcast delay |
-| **Panel** | The games in rotation right now. Pin one to hold it on screen, or skip ahead. College football categories (Top 25, conferences) go here too. |
-| **Lifestyle** | Clock styles, weather for a place you enter, a message, countdowns, custom dashboards. Switch the panel to it with **LIFE** at the top of the page. |
-| **Bets** | Add player props, group them into parlays, and choose whether bets get their own screens in the rotation |
-| **Fantasy** | Your fantasy teams and starters, and which kinds of alert they trigger |
-| **Setup** | Wi-Fi networks, alert length, **Test popup** and **Run demo**, favourite teams, and NFL game replays |
+| **Now** | What the panel is showing, live. Switch between **Sports** and **Wall**, skip ahead, set the brightness, and tap a game to pin it or a face to show it. |
+| **Wall** | Your faces: build and edit them, choose which take turns and for how long, the weather location, and countdowns |
+| **Sports** | Which sports are on, favourite teams, upcoming games, time per game, logos, broadcast delay, college football categories, NFL replays |
+| **Picks** | Bets and parlays, fantasy teams, and how each kind of alert looks |
+| **Settings** | Wi-Fi, alerts, the demo, and light or dark mode for the page |
+
+### The wall
+
+Tap **New face**, pick a layout, then tap any part of the preview to choose what
+goes there and how it looks. **Layout → Free layout** lets you drag widgets
+anywhere on the grid and resize them from the corner. Changes show on the
+panel itself while you edit, so you can judge them on the wall. **Done** keeps
+them; **Cancel** throws them away.
+
+| Widget | Options |
+|---|---|
+| Clock | Digital, analog or segment; four typefaces and three weights; seconds, 24-hour, AM/PM, the date, size |
+| Date | Stacked (weekday over a big number) or one line |
+| Calendar | A month, or a week strip in a narrow space; week starting Sunday or Monday |
+| Weather | Now, today (conditions, high/low, sunrise/sunset), a forecast, or the sun's path |
+| Countdown | Days to go, then hours, minutes and seconds on the last day |
+| Message | Any text, wrapped to fit, in any of the typefaces |
+| Team | Live score, the next game, or the last result for one team, with logos |
+
+Every face has a main colour, a second colour for labels, and a highlight.
+Every widget can also have its own colour. A team widget gets scores even if
+that sport isn't on the sports rotation.
 
 **Run demo** plays a two-minute scripted show of the main features: three live
 games, a home run, a touchdown, two fantasy alerts, and a parlay landing leg by
@@ -242,7 +266,7 @@ At a new house the panel won't know the Wi-Fi. After about 45 seconds it
 starts its own hotspot and shows these instructions on the panel:
 
 1. On your phone, join the Wi-Fi network **`SPORTSBUG`** (password `scoreboard`).
-2. Open **http://10.42.0.1:8080**, go to **Setup → Scan for networks**, pick
+2. Open **http://10.42.0.1:8080**, go to **Settings → Scan**, pick
    the house Wi-Fi and enter its password.
 3. The panel leaves the hotspot and joins that network, so your phone
    disconnects. That's expected. Rejoin the house Wi-Fi and open
@@ -251,6 +275,30 @@ starts its own hotspot and shows these instructions on the panel:
 It remembers every network it joins, so next time it connects by itself. If a
 join fails, the panel shows why (wrong password or out of range) and brings
 the hotspot back.
+
+---
+
+## Versions
+
+Version 2 (the `v2` branch) has the redesigned control center and the wall.
+Version 1 (`main`) is the original. You can switch back and forth on the Pi at
+any time, and neither version touches the other's settings: v2 keeps its own
+`config.v2.json`, which it starts from a copy of v1's `config.json` the first
+time it runs.
+
+On the Pi, to use version 2:
+
+```bash
+cd ~/led-sports-bug && git fetch && git checkout v2 && git pull && sudo systemctl restart sportsbug
+```
+
+To go back to version 1:
+
+```bash
+cd ~/led-sports-bug && git checkout main && git pull && sudo systemctl restart sportsbug
+```
+
+Then reload the control center on your phone.
 
 ---
 
@@ -428,8 +476,9 @@ app/
   matrix.py          real panel or emulator
   sources/           ESPN, MLB and weather data, play-by-play parsing
   render/            everything drawn on the panel, one file per screen
-  web/               control center (server.py + static/index.html)
-assets/fonts/        BDF bitmap fonts
+  wall/              wall faces: widgets, templates, typefaces, icons
+  web/               control center (server.py + static/index.html, app.js, app.css)
+assets/fonts/        BDF bitmap fonts, and TrueType faces in ttf/
 assets/logos/        team logos (downloaded at install; add your own in _custom/)
 LED Panel Enclosure/ 3D-printed enclosure (STL and Bambu Studio 3MF)
 deploy/              Pi installer, systemd service, panel settings, push script
@@ -446,6 +495,12 @@ tools/               panel test, self-check, logo download, game recorder, previ
 - [RGBMatrixEmulator](https://github.com/ty-porter/RGBMatrixEmulator): the
   browser panel for running without hardware.
 - [Open-Meteo](https://open-meteo.com): weather.
+- Typefaces on the wall and in the control center: [Outfit](https://fonts.google.com/specimen/Outfit),
+  [Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed),
+  [Nunito](https://fonts.google.com/specimen/Nunito),
+  [DM Serif Display](https://fonts.google.com/specimen/DM+Serif+Display) and
+  [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans), all under the
+  SIL Open Font License (copies in `assets/fonts/ttf`).
 
 This project isn't affiliated with or endorsed by the NFL, MLB, the NCAA,
 ESPN or any team. Team names and logos belong to their owners. The logo

@@ -8,6 +8,7 @@ __pycache__/
 # Deliberately not tracked -- it's personal state, not code, and app/config.py
 # regenerates it from DEFAULTS on first run.
 config.json
+config.v2.json
 
 # Recorded games for replay. Large (~5 MB and growing), and rebuildable with
 #     .venv/bin/python tools/record_nfl.py --seasontype pre --year 2026 --week 3

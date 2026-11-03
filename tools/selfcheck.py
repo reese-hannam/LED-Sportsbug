@@ -99,7 +99,9 @@ def check_config():
     import tempfile
     scratch = tempfile.mkdtemp(prefix="sportsbug-check-")
     real_path, real_root = config.CONFIG_PATH, config.PROJECT_ROOT
-    config.CONFIG_PATH = os.path.join(scratch, "config.json")
+    real_legacy = config.LEGACY_CONFIG_PATH
+    config.CONFIG_PATH = os.path.join(scratch, "config.v2.json")
+    config.LEGACY_CONFIG_PATH = os.path.join(scratch, "config.json")
     config.PROJECT_ROOT = scratch
     try:
         state = AppState()
@@ -130,6 +132,7 @@ def check_config():
               restored.favorites)
     finally:
         config.CONFIG_PATH, config.PROJECT_ROOT = real_path, real_root
+        config.LEGACY_CONFIG_PATH = real_legacy
         for name in os.listdir(scratch):
             os.unlink(os.path.join(scratch, name))
         os.rmdir(scratch)
@@ -645,6 +648,117 @@ def check_budget():
           f"worst case ~{worst:.1f} ms of a {budget_ms:.1f} ms frame")
 
 
+# -- wall (v2) ----------------------------------------------------------------
+
+def check_wall(quick=False):
+    """Every widget at every size it can be placed at, every template, the
+    v1 migration, and what a face costs a Pi Zero per frame."""
+    section("WALL")
+    import datetime
+    from app.wall import faces as fc, render as wr, widgets as wd
+    from app.sources.base import Game, Team
+
+    class WallState:
+        weather = dict(WEATHER_SAMPLES[0], kind="partly", days=[
+            {"date": "2026-11-0%d" % d, "high": 70, "low": 50, "kind": k, "condition": "X"}
+            for d, k in zip(range(3, 8), ("clear", "rain", "snow", "storm", "fog"))])
+        weather_fetched_at = 1.0
+        weather_lat = 41.0
+        countdowns = _countdowns()
+        active_sports = ["nfl"]
+
+        def games_for_sport(self, sport):
+            return [Game("g", sport, Team("PIT", 17), Team("CLE", 24), state="live",
+                         period="3RD", detail={"clock": "7:41"})]
+
+    st = WallState()
+    cd_id = st.countdowns[0]["id"]
+    drawn = errors = outside = 0
+    now = datetime.datetime(2026, 11, 3, 22, 8, 37).astimezone()
+    variants = {
+        "clock": [{"style": s, "seconds": True, "date": True, "dial_time": True}
+                  for s in ("digital", "analog", "segment")],
+        "weather": [{"view": v, "conditions": True, "sun": True}
+                    for v in ("now", "today", "forecast", "sun")] + ["no-data"],
+        "countdown": [{"countdown_id": cd_id}, {}],
+        "team": [{"team": "nfl:CLE"}, {"team": "nfl:XXX"}, {}],
+        "message": [{"text": "A long message that has to wrap over several lines"}, {}],
+    }
+    sizes = [(w, h) for w in range(1, fc.COLS + 1) for h in range(1, fc.ROWS + 1)]
+    if quick:
+        sizes = [(2, 1), (4, 2), (8, 4), (3, 2), (5, 4)]
+    for kind, spec in wd.WIDGETS.items():
+        for opts in variants.get(kind, [{}]):
+            for w, h in sizes:
+                if w < spec["min"][0] or h < spec["min"][1]:
+                    continue
+                saved = st.weather
+                if opts == "no-data":
+                    st.weather, opts_ = None, {}
+                else:
+                    opts_ = opts
+                face = fc.clean_face({"widgets": [{"kind": kind, "x": 0, "y": 0, "w": w, "h": h,
+                                                   "opts": opts_}]}, {cd_id})
+                try:
+                    p = wr.Painter()
+                    ctx = wr.Ctx(st, face, now)
+                    wd.WIDGETS[kind]["draw"](p, (0, 0, w * fc.CELL, h * fc.CELL),
+                                             face["widgets"][0]["opts"], ctx)
+                    bbox = p.img.getbbox()
+                    if bbox and (bbox[2] > w * fc.CELL or bbox[3] > h * fc.CELL):
+                        outside += 1
+                        FAILURES.append(f"wall/{kind} {w}x{h} {opts_} drew outside its cells "
+                                        f"{bbox}")
+                    drawn += 1
+                except Exception as e:  # noqa: BLE001 -- reported as a failure
+                    errors += 1
+                    FAILURES.append(f"wall/{kind} {w}x{h} {opts_}: {type(e).__name__}: {e}")
+                finally:
+                    st.weather = saved
+    check("wall/widgets draw", errors == 0, f"{errors} raised")
+    check("wall/widgets stay in their cells", outside == 0, f"{outside} spilled")
+    print(f"  {drawn} widget layouts drawn, every size each widget allows")
+
+    for key in fc.TEMPLATES:
+        face = fc.from_template(key)
+        check(f"wall/template {key} is valid",
+              face is not None and len(face["widgets"]) == len(fc.TEMPLATES[key][1]), face)
+    migrated = fc.from_v1({"clock_enabled": True, "clock_style": "minimal",
+                           "weather_enabled": True, "message_enabled": True,
+                           "message_text": "HI", "countdowns": st.countdowns,
+                           "faces": [{"layout": "quad", "slots": [{"kind": "time"}] * 4}]})
+    check("wall/v1 screens become faces", len(migrated) == 4 + len(st.countdowns),
+          [f["name"] for f in migrated])
+    hostile = fc.clean_face({"widgets": [{"kind": "clock", "x": 0, "y": 0, "w": 8, "h": 4},
+                                         {"kind": "date", "x": 2, "y": 2, "w": 9, "h": 9},
+                                         {"kind": "nope"}], "color": "red"})
+    check("wall/overlaps and junk are dropped", len(hostile["widgets"]) == 1, hostile)
+    print(f"  {len(fc.TEMPLATES)} templates, v1 migration, hostile faces cleaned")
+
+    if quick:
+        return
+    pi_factor = 15
+    busiest = fc.from_template("modular")
+    busiest["widgets"][3]["opts"]["team"] = "nfl:CLE"
+    start = time.perf_counter()
+    for _ in range(20):
+        wr.compose(busiest, st, now)
+    compose_ms = (time.perf_counter() - start) / 20 * 1000
+    canvas = NullCanvas()
+    wr._set_image = False
+    wr.draw(canvas, busiest, st)
+    start = time.perf_counter()
+    for _ in range(200):
+        wr.draw(canvas, busiest, st)
+    blit_ms = (time.perf_counter() - start) / 200 * 1000
+    print(f"  compose a face  {compose_ms:6.3f} ms   ~{compose_ms * pi_factor:5.1f} ms on a Pi"
+          "  (once a second at most)")
+    print(f"  show a face     {blit_ms:6.3f} ms   ~{blit_ms * pi_factor:5.1f} ms on a Pi"
+          "  (every frame)")
+    check("wall/blit fits 30fps", blit_ms * pi_factor < 1000 / 30 * 0.6,
+          f"~{blit_ms * pi_factor:.1f} ms a frame")
+
+
 # -- assets -----------------------------------------------------------------
 
 def check_assets():
@@ -749,6 +863,7 @@ def main():
     check_demo()
     if not args.quick:
         check_budget()
+    check_wall(quick=args.quick)
     check_assets()
 
     print()

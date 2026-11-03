@@ -50,6 +50,25 @@ WMO = {
 }
 
 
+def icon_kind(code: int, is_day: bool = True) -> str:
+    """The finer icon set the wall faces draw (see app/wall/icons.py).
+
+    WMO above collapses to four shapes for the v1 screens; the wall has room
+    to tell partly cloudy from overcast, fog from cloud and a storm from rain,
+    and to show a moon at night.
+    """
+    if code in (0, 1):
+        return "clear" if is_day else "night"
+    if code == 2:
+        return "partly" if is_day else "partly_night"
+    if code in (45, 48):
+        return "fog"
+    if code in (95, 96, 99):
+        return "storm"
+    label = WMO.get(code, ("", "cloud"))[1]
+    return {"rain": "rain", "snow": "snow"}.get(label, "cloud")
+
+
 def geocode(place: str) -> dict | None:
     """{"lat", "lon", "name"} for a place name, or None if nothing matched."""
     place = (place or "").strip()
@@ -81,24 +100,41 @@ def fetch(lat: float, lon: float, units: str = "f") -> dict | None:
             "latitude": lat,
             "longitude": lon,
             "current": "temperature_2m,weathercode,is_day",
-            "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset",
+            "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset,weathercode",
             "temperature_unit": "fahrenheit" if units == "f" else "celsius",
             "timezone": "auto",
+            "forecast_days": 5,
         }, timeout=10)
         data = r.json()
         cur = data["current"]
         day = data["daily"]
         code = int(cur["weathercode"])
+        is_day = bool(cur["is_day"])
         label, icon = WMO.get(code, ("CLOUDY", "cloud"))
+        days = []
+        for i, date in enumerate(day.get("time") or []):
+            try:
+                dcode = int(day["weathercode"][i])
+                days.append({
+                    "date": date,
+                    "high": round(day["temperature_2m_max"][i]),
+                    "low": round(day["temperature_2m_min"][i]),
+                    "kind": icon_kind(dcode),
+                    "condition": WMO.get(dcode, ("CLOUDY", "cloud"))[0],
+                })
+            except (KeyError, IndexError, TypeError, ValueError):
+                break
         return {
             "temp": round(cur["temperature_2m"]),
-            "is_day": bool(cur["is_day"]),
+            "is_day": is_day,
             "condition": label,
             "icon": icon,
+            "kind": icon_kind(code, is_day),
             "high": round(day["temperature_2m_max"][0]),
             "low": round(day["temperature_2m_min"][0]),
             "sunrise": day["sunrise"][0],
             "sunset": day["sunset"][0],
+            "days": days,
         }
     except Exception:
         return None

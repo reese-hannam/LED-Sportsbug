@@ -8,6 +8,7 @@ center can be opened from a phone without looking the IP up.
 
 import argparse
 import functools
+import os
 import socket
 import threading
 import time
@@ -36,12 +37,16 @@ from .render import (mlb_bug, nfl_bug, cfb_bug, logos, schedule_bug, alert as al
                      lifestyle_countdown, lifestyle_faces, lifestyle_theme,
                      setup_screen)
 from .render import widgets as w
+from .wall import render as wall_render
 
 FRAME_SECONDS = 1 / 30
 WEATHER_POLL_SECONDS = 900
 # After a failed fetch, try again soon rather than sitting on a stale reading
 # for the full quarter of an hour.
 WEATHER_RETRY_SECONDS = 60
+# Team widgets for a sport that isn't on the sports rotation get their own,
+# slower poll -- a score beside a clock doesn't need the rotation's cadence.
+WALL_TEAM_POLL_SECONDS = 45
 
 # How often a game with a bet or a fantasy starter in it has its play list
 # checked. This is what decides how soon after a play its alerts can appear,
@@ -421,6 +426,8 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
     progress_by_bet: dict = {}
     next_weather_poll = 0.0
     weather_generation = -1
+    wall_sources: dict[str, object] = {}
+    next_wall_poll: dict[str, float] = {}
 
     while not stop.is_set():
         # Independent of the per-sport loop below and of lifestyle_mode: kept
@@ -458,6 +465,25 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
             next_play_poll.clear()
             finished.clear()
             progress_by_bet.clear()
+
+        # Team widgets whose sport isn't in the rotation. Only while the wall
+        # is up, and never for a sport the rotation already polls.
+        wanted = (state.wall_team_sports() - set(state.active_sports)
+                  if state.lifestyle_mode and not state.demo_running else set())
+        for sport in list(wall_sources):
+            if sport not in wanted:
+                wall_sources.pop(sport)
+        for sport in wanted:
+            if time.time() < next_wall_poll.get(sport, 0.0):
+                continue
+            try:
+                if sport not in wall_sources:
+                    wall_sources[sport] = (MLBSource() if sport == "mlb" else
+                                           CFBSource() if sport == "cfb" else NFLSource())
+                state.set_wall_games(sport, wall_sources[sport].fetch())
+            except Exception as e:  # noqa: BLE001 -- a side poll must not stop the main one
+                state.set_error(f"wall {sport}: {type(e).__name__}: {e}")
+            next_wall_poll[sport] = time.time() + WALL_TEAM_POLL_SECONDS
 
         now = time.time()
         # A demo run (app/demo.py) owns the panel: it installs its own games
@@ -553,8 +579,8 @@ def draw_idle(canvas, state: AppState):
     if state.lifestyle_mode:
         # Lifestyle Mode is on but nothing under it is switched on yet --
         # distinct from "no games right now" below, which is a sports message.
-        w.text(canvas, font("7x13B"), 4, 22, w.YELLOW, "LIFESTYLE")
-        w.text(canvas, font("5x7"), 4, 38, w.DIM, "nothing turned on")
+        w.text(canvas, font("7x13B"), 4, 22, w.YELLOW, "WALL")
+        w.text(canvas, font("5x7"), 4, 38, w.DIM, "no faces turned on")
         return
 
     # Name every sport that's on, not just the focused one -- with multiple
@@ -587,6 +613,10 @@ def main():
     state = AppState()
     # Stored settings first, then let any explicitly passed flag win.
     state.apply(config.load())
+    if not os.path.exists(config.CONFIG_PATH):
+        # First run of v2: the faces were just built from v1's settings.
+        # Saving them now keeps their ids stable from one boot to the next.
+        state.persist()
     # The renderers ask the logo module directly rather than being handed the
     # flag, so the restored setting has to be pushed into it once at boot.
     logos.set_enabled(state.show_logos)
@@ -690,10 +720,23 @@ def main():
 
                 screen = None
                 if screens:
-                    if display.pop("advance", False) or now - last_switch >= state.rotate_seconds:
+                    goto = display.pop("goto", None)
+                    if goto in keys:
+                        index = keys.index(goto)
+                        last_switch = now
+                    held = state.screen_seconds(screens[index % len(screens)])
+                    if display.pop("advance", False) or now - last_switch >= held:
                         index = (index + 1) % len(screens)
                         last_switch = now
                     screen = screens[index % len(screens)]
+
+            # A face being edited in the control center is shown on the panel
+            # while the editor is open, so it can be judged where it'll hang.
+            preview = display.get("wall_preview")
+            if preview and preview[1] > now:
+                screen = ("wall-preview", "wall", preview[0])
+            elif preview:
+                display["wall_preview"] = None
 
             game = screen[2] if screen and screen[1] == "game" else None
             display["current_id"] = game.id if game else None
@@ -800,6 +843,8 @@ def main():
                                          lifestyle_theme.Theme.of(state, "countdown"))
             elif screen[1] == "face":
                 lifestyle_faces.draw(canvas, screen[2], state)
+            elif screen[1] == "wall":
+                wall_render.draw(canvas, screen[2], state)
 
             if active is not None:
                 if not active_overlay:

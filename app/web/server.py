@@ -9,6 +9,7 @@ import threading
 import time
 
 from fastapi import FastAPI, HTTPException
+from fastapi import Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -27,6 +28,11 @@ def cfb_conferences():
     return cfb_confs
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+TTF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                   "assets", "fonts", "ttf")
+# Fonts the page itself uses, served from the repo rather than a font CDN:
+# on the setup hotspot there is no internet, and the page must still look right.
+UI_FONTS = {"InstrumentSans.ttf": "InstrumentSans[wdth,wght].ttf"}
 
 
 class NewBet(BaseModel):
@@ -100,6 +106,17 @@ class WeatherLocation(BaseModel):
     location: str
 
 
+class WallOrder(BaseModel):
+    ids: list[str] = []
+
+
+class WallPreview(BaseModel):
+    face: dict
+    # Also put it on the panel for a little while, so it can be judged on
+    # the wall rather than on a phone screen.
+    panel: bool = False
+
+
 class WifiCredentials(BaseModel):
     ssid: str
     password: str | None = None
@@ -139,15 +156,33 @@ class Settings(BaseModel):
     weather_units: str | None = None
     message_enabled: bool | None = None
     message_text: str | None = None
+    wall_rotate_seconds: float | None = None
 
 
 def create_app(state, display, queue) -> FastAPI:
     """`display` carries live render info the state doesn't own (current game)."""
     app = FastAPI(title="LED Sports Bug", docs_url=None, redoc_url=None)
+    from starlette.staticfiles import StaticFiles
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/fonts/{name}")
+    def ui_font(name: str):
+        if name not in UI_FONTS:
+            raise HTTPException(404, "no such font")
+        return FileResponse(os.path.join(TTF, UI_FONTS[name]), media_type="font/ttf",
+                            headers={"Cache-Control": "max-age=604800"})
 
     @app.get("/")
     def index():
-        return FileResponse(os.path.join(STATIC, "index.html"))
+        """The page, never cached, with its script and styles stamped by file
+        time -- a phone that loaded v1 last week must not keep running it."""
+        from fastapi.responses import HTMLResponse
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        for name in ("app.js", "app.css"):
+            stamp = int(os.path.getmtime(os.path.join(STATIC, name)))
+            html = html.replace(f"/static/{name}", f"/static/{name}?v={stamp}")
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/tv")
     def tv():
@@ -765,6 +800,127 @@ def create_app(state, display, queue) -> FastAPI:
             raise HTTPException(404, "no such face")
         return {"ok": True, "active": active}
 
+    # -- the wall (v2) ---------------------------------------------------
+
+    def _png(data: bytes) -> Response:
+        return Response(data, media_type="image/png",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/wall/faces")
+    def wall_create(face: dict):
+        """Create a face. Send `template` alone to start from one."""
+        from ..wall import faces as fc
+        if face.get("template") in fc.TEMPLATES and not face.get("widgets"):
+            face = {**fc.from_template(face["template"], face.get("name")),
+                    **{k: v for k, v in face.items() if k in ("color", "accent")}}
+        face.pop("id", None)
+        saved = state.save_wall_face(face)
+        if saved is None:
+            raise HTTPException(400, "that isn't a face")
+        return {"ok": True, "face": saved}
+
+    @app.put("/api/wall/faces/{face_id}")
+    def wall_update(face_id: str, face: dict):
+        if state.wall_face(face_id) is None:
+            raise HTTPException(404, "no such face")
+        saved = state.save_wall_face({**face, "id": face_id})
+        if saved is None:
+            raise HTTPException(400, "that isn't a face")
+        return {"ok": True, "face": saved}
+
+    @app.post("/api/wall/faces/{face_id}/template/{key}")
+    def wall_retemplate(face_id: str, key: str):
+        """Lay an existing face out as another template, keeping its widgets."""
+        from ..wall import faces as fc
+        face = state.wall_face(face_id)
+        if face is None:
+            raise HTTPException(404, "no such face")
+        if key not in fc.TEMPLATES:
+            raise HTTPException(400, f"unknown template: {key}")
+        return {"ok": True, "face": state.save_wall_face(fc.apply_template(face, key))}
+
+    @app.delete("/api/wall/faces/{face_id}")
+    def wall_delete(face_id: str):
+        return {"ok": state.delete_wall_face(face_id)}
+
+    @app.post("/api/wall/faces/{face_id}/active")
+    def wall_active(face_id: str, active: bool = True):
+        face = state.wall_face(face_id)
+        if face is None:
+            raise HTTPException(404, "no such face")
+        state.save_wall_face({**face, "active": active})
+        return {"ok": True, "active": active}
+
+    @app.post("/api/wall/order")
+    def wall_order(o: WallOrder):
+        state.order_wall_faces(o.ids)
+        return {"ok": True}
+
+    @app.post("/api/wall/faces/{face_id}/show")
+    def wall_show(face_id: str):
+        """Put this face on the panel now -- switching to the wall if needed."""
+        face = state.wall_face(face_id)
+        if face is None:
+            raise HTTPException(404, "no such face")
+        if not face.get("active"):
+            state.save_wall_face({**face, "active": True})
+        if not state.lifestyle_mode:
+            state.lifestyle_mode = True
+            queue.clear()
+            state.persist()
+        display["goto"] = "wall:" + face_id
+        return {"ok": True}
+
+    @app.get("/api/wall/faces/{face_id}/preview.png")
+    def wall_face_png(face_id: str):
+        from ..wall import render as wall_render
+        face = state.wall_face(face_id)
+        if face is None:
+            raise HTTPException(404, "no such face")
+        return _png(wall_render.png(face, state))
+
+    @app.post("/api/wall/preview")
+    def wall_preview(p: WallPreview):
+        """Render a face that hasn't been saved -- the editor's live view."""
+        from ..wall import render as wall_render
+        face = wall_render.clean(p.face, state)
+        if p.panel:
+            display["wall_preview"] = (face, time.time() + 20)
+        return _png(wall_render.png(face, state))
+
+    @app.post("/api/wall/preview/stop")
+    def wall_preview_stop():
+        display["wall_preview"] = None
+        return {"ok": True}
+
+    @app.get("/api/wall/now.png")
+    def wall_now_png():
+        """What the wall is showing right now, for the control center's
+        live view. 204 when the panel isn't on the wall."""
+        from ..wall import render as wall_render
+        preview = display.get("wall_preview")
+        if preview and preview[1] > time.time():
+            return _png(wall_render.png(preview[0], state))
+        key = display.get("current_screen") or ""
+        if not state.lifestyle_mode or not key.startswith("wall:"):
+            return Response(status_code=204)
+        face = state.wall_face(key[5:])
+        if face is None:
+            return Response(status_code=204)
+        return _png(wall_render.png(face, state))
+
+    @app.get("/api/wall/teams")
+    def wall_teams(sport: str):
+        """Teams for a team widget's picker."""
+        if sport not in SPORTS:
+            raise HTTPException(400, f"unknown sport: {sport}")
+        if sport == "cfb":
+            return {"teams": [{"abbrev": t["abbrev"], "name": t["name"], "group": g["name"]}
+                              for g in cfb_teams_by_conference() for t in g["teams"]]}
+        from ..sources.teams import teams as team_roster_for
+        return {"teams": [{"abbrev": t["abbrev"], "name": f"{t['location']} {t['name']}",
+                           "group": t.get("group", "")} for t in team_roster_for(sport)]}
+
     @app.post("/api/settings")
     def settings(s: Settings):
         refetch = None   # sport whose source needs rebuilding, if any
@@ -868,6 +1024,8 @@ def create_app(state, display, queue) -> FastAPI:
             state.message_enabled = s.message_enabled
         if s.message_text is not None:
             state.message_text = s.message_text[:200]
+        if s.wall_rotate_seconds is not None:
+            state.wall_rotate_seconds = max(3.0, min(600.0, float(s.wall_rotate_seconds)))
 
         # Anything that changes what the source asks for needs a fresh fetch.
         # Each source parameter belongs to one sport, so only that sport's

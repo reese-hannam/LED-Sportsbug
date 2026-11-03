@@ -25,6 +25,7 @@ from .delay import DelayBuffer
 from .render.schedule_bug import LOOKS as SCHEDULE_LOOKS, LOOK_LABEL as SCHEDULE_LABEL, ROWS as SCHEDULE_ROWS
 from .render import lifestyle_clock, lifestyle_countdown, lifestyle_faces
 from .render import lifestyle_theme as theme
+from .wall import faces as wall_faces, widgets as wall_widgets
 from .sources.base import Game, PRE, sort_games
 from .sources.replay import list_recordings
 from .sources.teams import teams as team_roster
@@ -190,6 +191,13 @@ class AppState:
         self.message_text = ""
         self.countdowns: list[dict] = []
         self.faces: list[dict] = []
+        # v2: the wall. Every lifestyle screen is a face now -- see app/wall/.
+        self.wall_faces: list[dict] = []
+        self.wall_rotate_seconds = 15.0
+        # Games for team widgets whose sport isn't on the sports rotation,
+        # polled separately so a Browns score can sit beside a clock without
+        # turning NFL on. Written by the poller.
+        self._wall_games: dict[str, list[Game]] = {}
 
     # -- favorites ----------------------------------------------------------
 
@@ -267,6 +275,8 @@ class AppState:
             "message_text": self.message_text,
             "countdowns": self.countdowns,
             "faces": self.faces,
+            "wall_faces": self.wall_faces,
+            "wall_rotate_seconds": self.wall_rotate_seconds,
         })
 
     def apply(self, data: dict) -> None:
@@ -431,6 +441,21 @@ class AppState:
                     "active": bool(f.get("active", True)),
                 })
             self.faces = faces
+
+        try:
+            self.wall_rotate_seconds = max(3.0, min(600.0, float(
+                data.get("wall_rotate_seconds", self.wall_rotate_seconds))))
+        except (TypeError, ValueError):
+            pass
+        stored_wall = data.get("wall_faces")
+        cd_ids = {c["id"] for c in self.countdowns}
+        if isinstance(stored_wall, list):
+            self.wall_faces = [f for f in (wall_faces.clean_face(x, cd_ids) for x in stored_wall)
+                               if f]
+        else:
+            # First run of v2: carry the v1 lifestyle screens across as faces,
+            # or start from the two default faces if there weren't any.
+            self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
 
     # -- mode ---------------------------------------------------------------
 
@@ -758,6 +783,10 @@ class AppState:
                     for slot in face.get("slots") or []:
                         if slot.get("kind") == "countdown" and slot.get("countdown_id") == countdown_id:
                             slot["countdown_id"] = None
+                for face in self.wall_faces:
+                    for w in face.get("widgets") or []:
+                        if w.get("opts", {}).get("countdown_id") == countdown_id:
+                            w["opts"]["countdown_id"] = None
         if removed:
             self.persist()
         return removed
@@ -797,11 +826,82 @@ class AppState:
         """Everything the panel cycles when `lifestyle_mode` is on, as
         (key, kind, payload) -- the lifestyle equivalent of rotation().
 
-        A countdown that's more than a day past its target is left off the
-        panel (see lifestyle_countdown.is_stale) but never deleted -- the
-        same "stale, not gone" treatment _bets_json gives a bet whose game
-        fell off the slate.
+        In v2 that's the active wall faces, in order. A face's own `seconds`
+        overrides the wall-wide time on screen.
         """
+        return [("wall:" + f["id"], "wall", f) for f in self.wall_faces if f.get("active")]
+
+    def screen_seconds(self, screen) -> float:
+        """How long `screen` holds the panel before the rotation moves on."""
+        if screen and screen[1] == "wall":
+            return float(screen[2].get("seconds") or self.wall_rotate_seconds)
+        return self.rotate_seconds
+
+    # -- the wall (v2) ---------------------------------------------------
+
+    def _countdown_ids(self) -> set:
+        return {c["id"] for c in self.countdowns}
+
+    def wall_face(self, face_id: str) -> dict | None:
+        return next((f for f in self.wall_faces if f["id"] == face_id), None)
+
+    def save_wall_face(self, raw: dict) -> dict | None:
+        """Create or replace a face. Returns the stored, cleaned face."""
+        face = wall_faces.clean_face(raw, self._countdown_ids())
+        if face is None:
+            return None
+        with self._lock:
+            for i, f in enumerate(self.wall_faces):
+                if f["id"] == face["id"]:
+                    self.wall_faces[i] = face
+                    break
+            else:
+                self.wall_faces.append(face)
+        self.persist()
+        return face
+
+    def delete_wall_face(self, face_id: str) -> bool:
+        with self._lock:
+            before = len(self.wall_faces)
+            self.wall_faces = [f for f in self.wall_faces if f["id"] != face_id]
+            removed = len(self.wall_faces) != before
+        if removed:
+            self.persist()
+        return removed
+
+    def order_wall_faces(self, ids: list) -> None:
+        with self._lock:
+            rank = {fid: i for i, fid in enumerate(ids)}
+            self.wall_faces.sort(key=lambda f: rank.get(f["id"], len(rank)))
+        self.persist()
+
+    def wall_team_sports(self) -> set:
+        """Sports a team widget on an active face needs scores for."""
+        out = set()
+        for f in self.wall_faces:
+            if not f.get("active"):
+                continue
+            for w in f.get("widgets") or []:
+                if w.get("kind") == "team":
+                    sport, abbrev = wall_widgets.team_ref(w.get("opts", {}).get("team"))
+                    if abbrev:
+                        out.add(sport)
+        return out
+
+    def set_wall_games(self, sport: str, games: list) -> None:
+        with self._lock:
+            self._wall_games[sport] = list(games)
+
+    def games_for_sport(self, sport: str) -> list:
+        """A sport's games for a team widget: the rotation's own (already
+        delayed) list when the sport is on, the wall's side poll otherwise."""
+        if sport in self.active_sports:
+            return [g for g in self.games if g.sport == sport]
+        with self._lock:
+            return list(self._wall_games.get(sport, []))
+
+    def _v1_lifestyle_screens(self) -> list:
+        """The v1 rotation, kept for tools that still render the old screens."""
         out = []
         if self.clock_enabled:
             out.append(("clock", "clock", None))
@@ -994,6 +1094,15 @@ class AppState:
                 for cd in self.countdowns
             ],
             "faces": self.faces,
+            "wall": {
+                "faces": self.wall_faces,
+                "rotate_seconds": self.wall_rotate_seconds,
+                "templates": wall_faces.template_list(),
+                "widgets": wall_widgets.schema(),
+                "palette": [{"name": n, "hex": h} for n, h in wall_faces.PALETTE],
+                "grid": {"cols": wall_faces.COLS, "rows": wall_faces.ROWS},
+                "team_sports": sorted(self.wall_team_sports()),
+            },
             "face_layouts": [
                 {"key": k, "label": lifestyle_faces.LABEL[k], "slots": lifestyle_faces.slot_count(k)}
                 for k in lifestyle_faces.LAYOUTS

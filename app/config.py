@@ -10,7 +10,13 @@ import os
 import tempfile
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
+# Version 2 keeps its own file. Version 1 drops every key it doesn't know
+# when it saves, so sharing config.json would wipe the v2 wall faces each time
+# someone switched back to v1 for a while. v2 READS config.json once, the
+# first time it runs, so a switch carries your teams, bets and lifestyle
+# screens across -- and never writes to it, so v1 is exactly as you left it.
+CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.v2.json")
+LEGACY_CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
 
 DEFAULTS = {
     "mode": "mlb",
@@ -80,6 +86,10 @@ DEFAULTS = {
     "message_text": "",
     "countdowns": [],
     "faces": [],
+    # v2 wall faces. None (rather than []) means "never set up", which is what
+    # tells AppState to build them from the v1 lifestyle screens above.
+    "wall_faces": None,
+    "wall_rotate_seconds": 15.0,
 }
 
 # Every sport the app knows about. College football is scores + favourite-team
@@ -91,8 +101,9 @@ SPORTS = ("mlb", "nfl", "cfb")
 def load() -> dict:
     data = dict(DEFAULTS)
     data["favorites"] = {s: [] for s in SPORTS}
+    path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else LEGACY_CONFIG_PATH
     try:
-        with open(CONFIG_PATH) as f:
+        with open(path) as f:
             stored = json.load(f)
     except (OSError, json.JSONDecodeError):
         return data

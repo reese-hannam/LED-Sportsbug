@@ -1,0 +1,1563 @@
+/* Sports Bug control center, v2.
+
+   No build step and no framework: one script, the same as v1, so it runs
+   from the Pi over its own hotspot. State comes from one poll of /api/state
+   every two seconds; every screen is a function of that snapshot.
+
+   Two rules keep it usable while the poll keeps landing:
+     - a section is only rebuilt when what it shows has changed (a key),
+     - never while you're typing in it or dragging a slider.               */
+'use strict';
+
+let S = null;
+let tab = 'now';
+let picksPane = 'bets';
+let dragging = false;
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c =>
+  ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const SPORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'College football'};
+const SPORT_SHORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'CFB'};
+
+/* ---- talking to the panel ------------------------------------------- */
+async function call(method, url, body) {
+  const opts = {method, headers: {}};
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(url, opts);
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* PNGs and empty bodies */ }
+  if (!r.ok) {
+    const msg = data && typeof data.detail === 'string' ? data.detail : `That didn't work (${r.status})`;
+    toast(msg.charAt(0).toUpperCase() + msg.slice(1));
+    throw new Error(msg);
+  }
+  return data;
+}
+const GET = u => call('GET', u);
+const POST = (u, b) => call('POST', u, b);
+const PUT = (u, b) => call('PUT', u, b);
+const DEL = u => call('DELETE', u);
+async function act(p, done) {
+  try { await p; if (done) toast(done); } catch (e) { /* toasted */ }
+  await refresh();
+}
+const save = (patch, done) => act(POST('/api/settings', patch), done);
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('in');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('in'), 2400);
+}
+
+/* ---- icons ------------------------------------------------------------ */
+const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const ICON = {
+  chev: I('<path d="m9 6 6 6-6 6"/>', 'class="chev"'),
+  plus: I('<path d="M12 5v14M5 12h14"/>'),
+  more: I('<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>'),
+  play: I('<path d="M7 5v14l12-7z"/>'),
+  skip: I('<path d="M5 5v14l10-7zM19 5v14"/>'),
+  close: I('<path d="M6 6l12 12M18 6 6 18"/>'),
+  trash: I('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+  sports: I('<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/>'),
+  wall: I('<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/>'),
+  pin: I('<path d="M9 4h6l-1 6 4 3H6l4-3zM12 13v7"/>'),
+  clock: I('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+  date: I('<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4"/><text x="12" y="18" font-size="6.5" text-anchor="middle" fill="currentColor" stroke="none" font-weight="700">3</text>'),
+  calendar: I('<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8 13.5h.01M12 13.5h.01M16 13.5h.01M8 17h.01M12 17h.01"/>'),
+  weather: I('<path d="M7 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 17 9.5a3.75 3.75 0 0 1 .25 8.5z"/>'),
+  countdown: I('<path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9"/>'),
+  message: I('<path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>'),
+  team: I('<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/>'),
+};
+
+/* ---- the LED look ----------------------------------------------------- */
+// The panel's own picture (a 128x64 PNG from the server) drawn as dots in
+// a bezel. Small thumbnails skip the dots -- at a pixel and a half per LED
+// they'd just read as grey.
+const PANEL_W = 128, PANEL_H = 64;
+const scratch = document.createElement('canvas');
+scratch.width = PANEL_W; scratch.height = PANEL_H;
+const sctx = scratch.getContext('2d', {willReadFrequently: true});
+
+function drawLED(cv, data) {
+  if (!cv || !data) return;
+  cv._data = data;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = cv.getBoundingClientRect().width || 300;
+  const W = Math.max(PANEL_W, Math.round(cssW * dpr));
+  const H = Math.round(W / 2);
+  if (cv.width !== W) { cv.width = W; cv.height = H; }
+  const c = cv.getContext('2d');
+  const p = W / PANEL_W;
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, W, H);
+  if (p < 2.6) {
+    sctx.putImageData(data, 0, 0);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(scratch, 0, 0, W, H);
+    return;
+  }
+  const d = data.data, r = p * 0.42;
+  c.fillStyle = '#15171B';
+  c.beginPath();
+  for (let y = 0; y < PANEL_H; y++) for (let x = 0; x < PANEL_W; x++) {
+    const i = (y * PANEL_W + x) * 4;
+    if (d[i] | d[i + 1] | d[i + 2]) continue;
+    const cx = (x + .5) * p, cy = (y + .5) * p;
+    c.moveTo(cx + r, cy); c.arc(cx, cy, r, 0, 6.2832);
+  }
+  c.fill();
+  // A soft halo first, then the LED itself: reads as light, not as paint.
+  for (const [alpha, rad] of [[0.22, p * 0.78], [1, r]]) {
+    c.globalAlpha = alpha;
+    for (let y = 0; y < PANEL_H; y++) for (let x = 0; x < PANEL_W; x++) {
+      const i = (y * PANEL_W + x) * 4;
+      if (!(d[i] | d[i + 1] | d[i + 2])) continue;
+      c.fillStyle = `rgb(${d[i]},${d[i + 1]},${d[i + 2]})`;
+      c.beginPath();
+      c.arc((x + .5) * p, (y + .5) * p, rad, 0, 6.2832);
+      c.fill();
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+function imageData(src) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      sctx.clearRect(0, 0, PANEL_W, PANEL_H);
+      sctx.drawImage(img, 0, 0);
+      res(sctx.getImageData(0, 0, PANEL_W, PANEL_H));
+    };
+    img.onerror = rej;
+    img.src = src;
+  });
+}
+
+const thumbCache = new Map();   // url -> ImageData
+async function paintThumb(cv) {
+  const url = cv.dataset.src;
+  if (!url) return;
+  if (thumbCache.has(url)) { drawLED(cv, thumbCache.get(url)); return; }
+  try {
+    const data = await imageData(url);
+    thumbCache.set(url, data);
+    drawLED(cv, data);
+  } catch (e) { /* the face was deleted mid-load */ }
+}
+window.addEventListener('resize', () => $$('canvas').forEach(cv => cv._data && drawLED(cv, cv._data)));
+
+/* ---- painting sections without fighting the user ---------------------- */
+function busy(el) {
+  const a = document.activeElement;
+  return dragging || (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)
+                      && a.type !== 'checkbox' && a.type !== 'range');
+}
+function paint(el, key, build) {
+  if (!el || el._key === key || busy(el)) return false;
+  el._key = key;
+  el.innerHTML = build();
+  hydrate(el);
+  return true;
+}
+function hydrate(el) {
+  $$('canvas[data-src]', el).forEach(paintThumb);
+  $$('input[type="range"]', el).forEach(fillRange);
+}
+function fillRange(r) {
+  const pct = (r.value - r.min) / (r.max - r.min) * 100;
+  r.style.setProperty('--fill', pct + '%');
+}
+
+/* ---- small builders --------------------------------------------------- */
+const sw = (checked, attrs) => `<label class="switch"><input type="checkbox" ${checked ? 'checked' : ''} ${attrs}><i></i></label>`;
+function seg(options, current, attrs, wide) {
+  return `<div class="seg${wide ? ' wide' : ''}" role="group">${options.map(([v, label]) =>
+    `<button type="button" aria-pressed="${String(v) === String(current)}" data-val="${esc(v)}" ${attrs}>${esc(label)}</button>`).join('')}</div>`;
+}
+function range(value, min, max, step, attrs) {
+  return `<input type="range" min="${min}" max="${max}" step="${step}" value="${value}" ${attrs}>`;
+}
+const row = (label, right, attrs = '') =>
+  `<div class="row" ${attrs}><div class="label">${label}</div>${right}</div>`;
+const navRow = (label, value, attrs) =>
+  `<button class="row" type="button" ${attrs}><div class="label">${label}</div>${value != null ? `<span class="value">${value}</span>` : ''}${ICON.chev}</button>`;
+function sliderRow(label, value, fmt, min, max, step, attrs) {
+  return `<div class="row stack"><div class="top"><span>${label}</span>
+    <span class="value" data-out>${fmt(value)}</span></div>
+    ${range(value, min, max, step, attrs + ` data-fmt="${fmt.name}"`)}</div>`;
+}
+const FMT = {
+  secs: v => `${v}s`,
+  pct: v => `${v}%`,
+  times: v => `${v}×`,
+  delay: v => +v <= 0 ? 'Off' : +v < 60 ? `${Math.round(v)}s`
+    : `${Math.floor(v / 60)}m${Math.round(v % 60) ? ' ' + Math.round(v % 60) + 's' : ''}`,
+};
+Object.entries(FMT).forEach(([k, f]) => Object.defineProperty(f, 'name', {value: k}));
+
+/* ---- tabs ------------------------------------------------------------- */
+function setTab(name) {
+  tab = name;
+  $$('nav.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  $$('main > section').forEach(s => { s.hidden = s.id !== 'tab-' + name; });
+  try { localStorage.setItem('sportsbug.v2.tab', name); } catch (e) { /* private mode */ }
+  window.scrollTo(0, 0);
+  render();
+}
+$$('nav.tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+/* =====================================================================
+   NOW
+   ===================================================================== */
+function nowShowing(s) {
+  if (s.alert) {
+    const a = s.alert;
+    return {title: a.label || 'Alert', sub: [a.player || a.team, a.description || a.stat].filter(Boolean).join(' · ')};
+  }
+  if (s.lifestyle_mode) {
+    const key = s.now_screen || '';
+    const face = key.startsWith('wall:') && s.wall.faces.find(f => f.id === key.slice(5));
+    return face ? {title: face.name, sub: 'Wall face'} : {title: 'No faces on', sub: 'Turn one on in Wall'};
+  }
+  const g = s.games.find(x => x.id === s.now_showing);
+  if (g) {
+    const pre = g.state === 'pre';
+    return {
+      title: `${g.away.abbrev} ${pre ? '@' : g.away.score + ' – ' + g.home.score} ${g.home.abbrev}`,
+      sub: (pre ? whenText(g.start_utc) : gameStatus(g)) +
+           (s.pinned_id === g.id ? ' · Pinned' : ''),
+    };
+  }
+  if ((s.now_screen || '').match(/^(props|parlay)/)) return {title: 'Your bets', sub: 'Bet tracker'};
+  return {title: s.counts.total ? 'Rotating' : '', sub: s.last_error || ''};
+}
+
+// "3RD 7:41" live, "Final" or "Final/OT" after -- never a final's "0:00".
+function gameStatus(g) {
+  if (g.state === 'final') return (g.period || 'F').replace(/^F(INAL)?/i, 'Final');
+  return [g.period, g.detail && g.detail.clock].filter(Boolean).join(' ');
+}
+
+function whenText(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return (today ? 'Today ' : d.toLocaleDateString([], {weekday: 'short'}) + ' ') +
+    d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+}
+
+function boardHTML(s) {
+  const g = s.games.find(x => x.id === s.now_showing);
+  if (!g) {
+    return `<div class="board empty">${s.counts.total ? 'Showing your bets' : 'Nothing on right now'}</div>`;
+  }
+  const pre = g.state === 'pre';
+  const line = t => `<div class="line"><span class="bar" style="background:${esc(t.color)}"></span>
+      <span class="ab">${esc(t.abbrev)}</span><span class="sc">${pre ? '' : esc(t.score)}</span></div>`;
+  const status = pre ? whenText(g.start_utc) : gameStatus(g);
+  return `<div class="board">${line(g.away)}${line(g.home)}<div class="st">${esc(status)}</div></div>`;
+}
+
+let nowPng = {at: 0, busy: false};
+async function refreshNowPanel() {
+  const cv = $('#now-cv');
+  if (!cv || nowPng.busy) return;
+  nowPng.busy = true;
+  try {
+    const r = await fetch('/api/wall/now.png?t=' + Date.now());
+    if (r.status === 200) {
+      const url = URL.createObjectURL(await r.blob());
+      drawLED(cv, await imageData(url));
+      URL.revokeObjectURL(url);
+    } else if (!cv._data) {
+      drawLED(cv, new ImageData(PANEL_W, PANEL_H));
+    }
+  } catch (e) { /* offline -- keep the last picture */ }
+  nowPng.busy = false;
+}
+
+function renderNow(s) {
+  const el = $('#tab-now');
+  const wall = !!s.lifestyle_mode;
+  const shown = nowShowing(s);
+  const key = JSON.stringify([wall, wall ? Math.floor(Date.now() / 60000) : boardHTML(s), shown, s.pinned_id, s.alert && s.alert.label,
+    s.demo, s.brightness, wall ? s.wall.faces.map(f => [f.id, f.name, f.active]) : '',
+    wall ? s.now_screen : s.games.map(g => [g.id, g.state, g.away.score, g.home.score, g.period,
+      g.detail && g.detail.clock, g.id === s.now_showing, g.favorite]), s.active_sports]);
+  paint(el, key, () => `
+    <div class="head"><h1>Now</h1><span class="muted num" id="fresh"></span></div>
+    <div class="mode" role="group" aria-label="What the panel shows">
+      <button type="button" aria-pressed="${!wall}" data-act="mode" data-val="sports">${ICON.sports}Sports</button>
+      <button type="button" aria-pressed="${wall}" data-act="mode" data-val="wall">${ICON.wall}Wall</button>
+    </div>
+    <div class="bezel">${wall ? '<canvas id="now-cv" width="256" height="128" aria-label="What the panel is showing"></canvas>' : boardHTML(s)}
+      ${!wall && s.games.some(g => g.state === 'live') ? '<span class="tag"><span class="dot-live"></span>Live</span>' : ''}</div>
+    <div class="now-meta">
+      <div class="what">${esc(shown.title)}<small>${esc(shown.sub)}</small></div>
+      <div class="btns">
+        ${s.pinned_id && !wall ? `<button class="btn small" data-act="unpin">${ICON.pin}Unpin</button>` : ''}
+        <button class="btn small quiet" data-act="next">${ICON.skip}Skip</button>
+      </div>
+    </div>
+    ${s.alert ? `<div class="alertbar">${esc(s.alert.label || 'Alert')} on the panel
+       <span style="flex:1"></span><button class="btn small" data-act="dismiss">Dismiss</button></div>` : ''}
+    ${s.demo && s.demo.running ? `<div class="alertbar">Demo playing · ${esc(s.demo.step)}
+       <span style="flex:1"></span><button class="btn small" data-act="demo">Stop</button></div>` : ''}
+    <h2>Brightness</h2>
+    <div class="group">${sliderRow('Panel brightness', s.brightness, FMT.pct, 5, 100, 5, 'data-set="brightness"')}</div>
+    ${wall ? nowFaces(s) : nowGames(s)}`);
+  if (wall) refreshNowPanel();
+  const fresh = $('#fresh');
+  if (fresh) fresh.textContent = s.stale_seconds == null ? '' : s.last_error ? 'Feed trouble' : '';
+}
+
+function nowFaces(s) {
+  const faces = s.wall.faces;
+  if (!faces.length) return `<h2>Faces</h2><div class="group"><div class="empty"><b>No faces yet</b>Make one in Wall.</div></div>`;
+  const minute = Math.floor(Date.now() / 60000);
+  return `<h2>Show a face</h2><div class="strip">${faces.map(f => `
+    <button class="tile" data-act="show-face" data-id="${f.id}" aria-current="${s.now_screen === 'wall:' + f.id}">
+      <div class="bezel small"><canvas data-src="/api/wall/faces/${f.id}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
+      <div class="nm">${esc(f.name)}${f.active ? '' : ' <span class="pill">Off</span>'}</div>
+    </button>`).join('')}</div>`;
+}
+
+function nowGames(s) {
+  const on = s.active_sports.map(x => SPORT_SHORT[x]).join(' · ');
+  const games = s.games;
+  return `<h2>Games <span style="font-weight:400">· ${esc(on)}</span></h2>
+    <div class="group games">${games.length ? games.map(g => gameRow(s, g)).join('')
+      : `<div class="empty">${esc(s.last_error || 'Games show up here once they’re on the schedule. Turn on more sports in Sports.')}</div>`}</div>
+    ${games.length ? '<p class="foot">Tap a game to keep it on the panel.</p>' : ''}`;
+}
+
+function gameRow(s, g) {
+  const favs = (s.all_favorites || {})[g.sport] || [];
+  const pre = g.state === 'pre';
+  const side = pre ? whenText(g.start_utc)
+    : g.state === 'final' ? esc(gameStatus(g)) : `<span class="live">${esc(gameStatus(g))}</span>`;
+  const t = team => `<div class="t"><i style="background:${esc(team.color)}"></i>
+      <b class="${favs.includes(team.abbrev) ? 'fav' : ''}">${esc(team.abbrev)}</b>
+      <span class="muted" style="font-size:13px">${pre ? esc(team.record || '') : ''}</span>
+      <span class="s">${pre ? '' : esc(team.score)}</span></div>`;
+  const badge = g.id === s.pinned_id ? '<span class="pill on">Pinned</span>'
+    : g.id === s.now_showing ? '<span class="pill">On now</span>' : '';
+  return `<div class="row" data-act="pin" data-id="${esc(g.id)}" role="button" tabindex="0">
+      <div class="game-teams">${t(g.away)}${t(g.home)}</div>
+      <div class="game-side">${s.active_sports.length > 1 ? `<div>${SPORT_SHORT[g.sport]}</div>` : ''}${side}<div>${badge}</div></div>
+    </div>`;
+}
+
+/* =====================================================================
+   WALL
+   ===================================================================== */
+function hashFace(f) {
+  const str = JSON.stringify(f);
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+function renderWall(s) {
+  const el = $('#tab-wall');
+  const minute = Math.floor(Date.now() / 60000);
+  const w = s.wall;
+  const key = JSON.stringify([minute, w.faces, w.rotate_seconds, s.lifestyle_alerts, s.lifestyle_mode,
+    s.weather_location, s.weather_resolved_name, s.weather_units, s.weather && s.weather.temp,
+    s.weather_failed, s.countdowns.map(c => [c.id, c.label, c.stale, Math.floor((c.remaining_seconds || 0) / 3600)])]);
+  paint(el, key, () => `
+    <div class="head"><h1>Wall</h1>
+      <button class="btn primary" data-act="new-face">${ICON.plus}New face</button></div>
+    ${!s.lifestyle_mode ? `<div class="alertbar">The panel is showing sports.
+       <span style="flex:1"></span><button class="btn small" data-act="mode" data-val="wall">Show the wall</button></div><div style="height:12px"></div>` : ''}
+    <div class="faces">${w.faces.map((f, i) => `
+      <div class="face ${f.active ? '' : 'off'}">
+        <button class="open" data-act="edit-face" data-id="${f.id}" aria-label="Edit ${esc(f.name)}">
+          <div class="bezel small"><canvas data-src="/api/wall/faces/${f.id}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
+        </button>
+        <div class="bar">
+          <span class="nm">${esc(f.name)}</span>
+          <button class="iconbtn" data-act="show-face" data-id="${f.id}" aria-label="Show now">${ICON.play}</button>
+          <button class="iconbtn" data-act="face-menu" data-id="${f.id}" data-i="${i}" aria-label="More">${ICON.more}</button>
+          ${sw(f.active, `data-ch="face-active" data-id="${f.id}" aria-label="In rotation"`)}
+        </div>
+      </div>`).join('') || `<div class="group"><div class="empty"><b>No faces yet</b>Make one with New face.</div></div>`}</div>
+    <p class="foot">Faces that are switched on take turns on the wall.</p>
+
+    <h2>Rotation</h2>
+    <div class="group">
+      ${sliderRow('Time on each face', w.rotate_seconds, FMT.secs, 5, 120, 5, 'data-set="wall_rotate_seconds"')}
+      ${row('Favourite team scores break in<small>A score takes over for a few seconds</small>',
+            sw(s.lifestyle_alerts, 'data-ch="set" data-key="lifestyle_alerts"'))}
+    </div>
+
+    <h2>Weather</h2>
+    <div class="group">
+      <div class="row"><div class="inline" style="flex:1">
+        <input class="field" id="wx-loc" placeholder="City, e.g. Cleveland, OH" value="${esc(s.weather_location)}" autocomplete="off">
+        <button class="btn" data-act="wx-save">Save</button></div></div>
+      ${row('Units', seg([['f', '°F'], ['c', '°C']], s.weather_units, 'data-act="set" data-key="weather_units"'))}
+    </div>
+    <p class="foot">${esc(weatherNote(s))}</p>
+
+    <h2>Countdowns</h2>
+    <div class="group">
+      ${s.countdowns.map(c => row(`${esc(c.label || 'Countdown')}<small>${esc(c.stale ? 'Passed' : untilText(c))}</small>`,
+        `<button class="iconbtn" data-act="cd-del" data-id="${c.id}" aria-label="Delete">${ICON.trash}</button>`)).join('')}
+      <button class="row" data-act="cd-new"><div class="label" style="color:var(--signal);font-weight:600">Add countdown</div>${ICON.plus}</button>
+    </div>`);
+}
+
+function weatherNote(s) {
+  if (!s.weather_location) return 'Weather widgets need a place.';
+  if (!s.weather) return s.weather_failed ? "Couldn't reach the weather service. Retrying." : 'Getting the forecast…';
+  return `${s.weather_resolved_name || s.weather_location}: ${s.weather.temp}°, ` +
+    s.weather.condition.toLowerCase().replace(/^./, c => c.toUpperCase());
+}
+
+function untilText(c) {
+  const sec = c.remaining_seconds;
+  if (sec == null) return '';
+  if (sec <= 0) return 'Today';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+  const when = new Date(c.target_iso).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+  return `${d ? d + 'd ' : ''}${h}h to go · ${when}`;
+}
+
+/* ---- sheets ---------------------------------------------------------- */
+function sheet({title, body, left, right, full, onClose}) {
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  const el = document.createElement('div');
+  el.className = 'sheet' + (full ? ' full' : '');
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.innerHTML = `<div class="grabber"></div><div class="sheet-head">
+      <div class="side">${left || '<button class="btn quiet small" data-x="close">Close</button>'}</div>
+      <h3>${esc(title)}</h3><div class="side r">${right || ''}</div></div>
+    <div class="sheet-body"></div>`;
+  document.body.append(scrim, el);
+  const bodyEl = $('.sheet-body', el);
+  const close = () => {
+    el.classList.remove('in'); scrim.classList.remove('in');
+    setTimeout(() => { el.remove(); scrim.remove(); }, 260);
+    document.removeEventListener('keydown', onKey);
+    if (onClose) onClose();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  scrim.addEventListener('click', close);
+  el.addEventListener('click', e => { if (e.target.closest('[data-x="close"]')) close(); });
+  if (typeof body === 'function') body(bodyEl, close); else bodyEl.innerHTML = body || '';
+  requestAnimationFrame(() => { el.classList.add('in'); scrim.classList.add('in'); });
+  return {el, body: bodyEl, close};
+}
+
+function actionSheet(title, actions) {
+  const sh = sheet({title, body: `<div class="group">${actions.map((a, i) =>
+    `<button class="row" data-i="${i}"><div class="label ${a.danger ? 'danger' : ''}">${esc(a.label)}</div></button>`).join('')}</div>`});
+  sh.body.addEventListener('click', e => {
+    const b = e.target.closest('[data-i]');
+    if (!b) return;
+    sh.close();
+    actions[+b.dataset.i].run();
+  });
+}
+
+/* ---- new face --------------------------------------------------------- */
+function miniTemplate(t) {
+  return `<span class="mini">${t.slots.map(sl =>
+    `<i style="grid-column:${sl.x + 1}/span ${sl.w};grid-row:${sl.y + 1}/span ${sl.h}"></i>`).join('')}</span>`;
+}
+function newFace() {
+  const sh = sheet({title: 'New face', body: `
+    <p class="foot" style="margin:0 4px 12px">Pick a layout to start from. You can change everything after.</p>
+    <div class="templates">${S.wall.templates.map(t =>
+      `<button class="tpl" data-t="${t.key}">${miniTemplate(t)}${esc(t.label)}</button>`).join('')}</div>`});
+  sh.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-t]');
+    if (!b) return;
+    try {
+      const r = await POST('/api/wall/faces', {template: b.dataset.t});
+      sh.close();
+      await refresh();
+      editFace(r.face, true);
+    } catch (err) { /* toasted */ }
+  });
+}
+
+/* =====================================================================
+   FACE EDITOR
+   ===================================================================== */
+const ED = {face: null, sel: 0, pane: 'widget', onPanel: true, timer: null, keepAlive: null, dirty: false,
+            cancelled: false};
+const SPEC = kind => S.wall.widgets.find(w => w.key === kind);
+const COLS = 8, ROWS = 4;
+
+function editFace(face, isNew) {
+  ED.face = clone(face);
+  ED.sel = 0;
+  ED.pane = 'widget';
+  ED.dirty = false;
+  ED.isNew = !!isNew;
+  ED.cancelled = false;
+  // Done keeps the changes, Cancel throws them away -- and closing the sheet
+  // any other way counts as Done, so nothing you built is ever lost by a
+  // stray tap outside it.
+  const sh = sheet({
+    title: isNew ? 'New face' : 'Edit face', full: true,
+    left: '<button class="btn quiet small" data-ed="cancel">Cancel</button>',
+    right: '<button class="btn primary small" data-ed="done">Done</button>',
+    body: body => {
+      body.innerHTML = `<div class="editor">
+        <div class="stage">
+          <div class="bezel" id="ed-bezel"><canvas id="ed-cv" width="512" height="256"></canvas>
+            <div class="overlay" id="ed-ov"></div></div>
+          <div class="stage-actions">
+            <div class="btns" id="ed-tools"></div>
+            <label class="onpanel">On the panel ${sw(ED.onPanel, 'id="ed-onpanel"')}</label>
+          </div>
+        </div>
+        <div id="ed-controls"></div></div>`;
+    },
+    onClose: async () => {
+      clearTimeout(ED.timer); clearInterval(ED.keepAlive);
+      POST('/api/wall/preview/stop').catch(() => {});
+      const face = ED.face;
+      ED.face = null;
+      try {
+        if (ED.cancelled) {
+          if (ED.isNew) await DEL('/api/wall/faces/' + face.id);
+        } else if (ED.dirty) {
+          await PUT('/api/wall/faces/' + face.id, face);
+          toast('Saved');
+        }
+      } catch (e) { /* toasted */ }
+      refresh();
+    },
+  });
+  ED.sheet = sh;
+  wireEditor(sh.el);
+  edRender();
+  edPreview();
+  ED.keepAlive = setInterval(edPreview, 8000);
+}
+
+function edRender() {
+  if (!ED.face) return;
+  edOverlay();
+  edTools();
+  edControls();
+}
+
+function edOverlay() {
+  const ov = $('#ed-ov');
+  const custom = !ED.face.template;
+  ov.classList.toggle('edit', custom);
+  ov.innerHTML = ED.face.widgets.map((w, i) =>
+    `<div class="w ${i === ED.sel ? 'sel' : ''}" data-w="${i}" title="${esc(SPEC(w.kind).label)}"
+       style="grid-column:${w.x + 1}/span ${w.w};grid-row:${w.y + 1}/span ${w.h}">
+       <span class="handle" data-h="${i}"></span></div>`).join('');
+}
+
+function edTools() {
+  const custom = !ED.face.template;
+  $('#ed-tools').innerHTML = `
+    <button class="btn small" data-ed="add">${ICON.plus}Add widget</button>
+    ${ED.face.widgets.length > 1 ? `<button class="btn small danger" data-ed="remove" aria-label="Remove widget">${ICON.trash}</button>` : ''}`;
+}
+
+function edControls() {
+  const box = $('#ed-controls');
+  const f = ED.face;
+  const tabs = seg([['widget', 'Widget'], ['layout', 'Layout'], ['colour', 'Colours']], ED.pane, 'data-ed="pane"', true);
+  let pane = '';
+  if (ED.pane === 'widget') pane = edWidgetPane();
+  if (ED.pane === 'layout') pane = edLayoutPane();
+  if (ED.pane === 'colour') pane = edColourPane();
+  box.innerHTML = `
+    <div class="group" style="margin-bottom:14px"><div class="row">
+      <input class="field" id="ed-name" value="${esc(f.name)}" maxlength="28" aria-label="Face name" placeholder="Name"></div></div>
+    <div class="tabs-mini">${tabs}</div>${pane}
+    ${ED.isNew ? '' : `<div style="margin-top:22px"><button class="btn danger" data-ed="delete">${ICON.trash}Delete face</button></div>`}`;
+  hydrate(box);
+}
+
+function visible(opt, opts) {
+  if (!opt.when) return true;
+  return Object.entries(opt.when).every(([k, v]) => Array.isArray(v) ? v.includes(opts[k]) : opts[k] === v);
+}
+
+function fits(kind, w) {
+  const spec = SPEC(kind);
+  return w.w >= spec.min[0] && w.h >= spec.min[1];
+}
+
+function edWidgetPane() {
+  const w = ED.face.widgets[ED.sel];
+  if (!w) return '<div class="group"><div class="empty">Tap a widget on the preview.</div></div>';
+  const kinds = S.wall.widgets.map(k => {
+    const ok = fits(k.key, w);
+    return `<button class="kind" data-ed="kind" data-kind="${k.key}" aria-pressed="${k.key === w.kind}" ${ok ? '' : 'disabled title="Needs a bigger space"'}>
+      ${ICON[k.key] || ''}${esc(k.label)}</button>`;
+  }).join('');
+  const spec = SPEC(w.kind);
+  const opts = w.opts;
+  const rows = spec.options.filter(o => visible(o, opts)).map(o => optionRow(o, opts[o.key])).join('');
+  return `<div class="kinds">${kinds}</div><h2>${esc(spec.label)}</h2><div class="group opt-group">${rows}</div>`;
+}
+
+function optionRow(o, value) {
+  const a = `data-opt="${o.key}"`;
+  if (o.type === 'bool') return row(esc(o.label), sw(value, a + ' data-ch="opt"'));
+  if (o.type === 'choice') {
+    const choices = o.choices.map(c => [c.key, c.label]);
+    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span></div>
+      ${seg(choices, value, a + ' data-ed="opt"', choices.length <= 4)}</div>`;
+  }
+  if (o.type === 'color') {
+    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span></div>
+      ${swatches(value, a + ' data-ed="opt"', 'Face colour')}</div>`;
+  }
+  if (o.type === 'text') {
+    return `<div class="row stack"><textarea class="field" maxlength="200" ${a} data-ch="opt-text"
+      placeholder="What should it say?">${esc(value)}</textarea></div>`;
+  }
+  if (o.type === 'countdown') {
+    const opts = S.countdowns.map(c => `<option value="${c.id}" ${c.id === value ? 'selected' : ''}>${esc(c.label || 'Countdown')}</option>`).join('');
+    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span>
+        <button class="btn small quiet" data-ed="cd-new">${ICON.plus}New</button></div>
+      ${S.countdowns.length ? `<select class="field" ${a} data-ch="opt-select"><option value="">Choose…</option>${opts}</select>`
+        : '<span class="muted">No countdowns yet.</span>'}</div>`;
+  }
+  if (o.type === 'team') {
+    const [sport, abbrev] = (value || ':').split(':');
+    return navRow(esc(o.label), abbrev ? `${SPORT_SHORT[sport] || ''} ${esc(abbrev)}` : 'Choose', `data-ed="team"`);
+  }
+  return '';
+}
+
+function swatches(value, attrs, autoLabel) {
+  const pal = S.wall.palette;
+  const known = !value || pal.some(p => p.hex === value);
+  return `<div class="swatches">
+    ${autoLabel ? `<button class="swatch auto" data-val="" aria-pressed="${!value}" title="${esc(autoLabel)}" aria-label="${esc(autoLabel)}" ${attrs}></button>` : ''}
+    ${pal.map(p => `<button class="swatch" style="background:${p.hex}" data-val="${p.hex}" aria-pressed="${p.hex === value}" title="${p.name}" aria-label="${p.name}" ${attrs}></button>`).join('')}
+    <span class="swatch custom" aria-pressed="${!known}" title="Any colour"><input type="color" value="${value || '#FFFFFF'}" ${attrs.replace('data-ed=', 'data-color=')}></span>
+  </div>`;
+}
+
+function edLayoutPane() {
+  const f = ED.face;
+  const tpls = S.wall.templates.map(t => `<button class="tpl" data-ed="tpl" data-t="${t.key}" aria-pressed="${f.template === t.key}">${miniTemplate(t)}${esc(t.label)}</button>`).join('');
+  const custom = `<button class="tpl" data-ed="custom" aria-pressed="${!f.template}">
+     <span class="mini" style="background-image:linear-gradient(#3A3F47 1px,transparent 1px),linear-gradient(90deg,#3A3F47 1px,transparent 1px);background-size:12.5% 25%"></span>Free layout</button>`;
+  const secs = [['', 'Default'], ['10', '10s'], ['20', '20s'], ['30', '30s'], ['60', '1 min']];
+  return `<div class="templates">${tpls}${custom}</div>
+    <p class="foot">${f.template ? 'Templates keep everything lined up. Pick Free layout to move and resize widgets.'
+      : 'Drag a widget to move it. Drag its corner to resize.'}</p>
+    <h2>Time on screen</h2>
+    <div class="group"><div class="row">${seg(secs, f.seconds || '', 'data-ed="secs"', true)}</div></div>`;
+}
+
+function edColourPane() {
+  const f = ED.face;
+  return `<h2>Main colour</h2><div class="group"><div class="row">${swatches(f.color, 'data-ed="fcolor" data-k="color"')}</div></div>
+    <h2>Second colour</h2><div class="group"><div class="row">${swatches(f.accent, 'data-ed="fcolor" data-k="accent"', 'Automatic')}</div></div>
+    <p class="foot">Used for labels, AM/PM and dates. Automatic picks a quieter version of the main colour.</p>
+    <h2>Highlight</h2><div class="group"><div class="row">${swatches(f.highlight, 'data-ed="fcolor" data-k="highlight"')}</div></div>
+    <p class="foot">The seconds hand and live game status.</p>`;
+}
+
+/* preview: debounce while editing; re-send every few seconds so the panel
+   keeps showing it (the server lets a preview lapse after 20s). */
+function edChanged() {
+  ED.dirty = true;
+  clearTimeout(ED.timer);
+  ED.timer = setTimeout(edPreview, 140);
+}
+async function edPreview() {
+  if (!ED.face) return;
+  try {
+    const r = await fetch('/api/wall/preview', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({face: ED.face, panel: ED.onPanel}),
+    });
+    if (!r.ok) return;
+    const url = URL.createObjectURL(await r.blob());
+    drawLED($('#ed-cv'), await imageData(url));
+    URL.revokeObjectURL(url);
+  } catch (e) { /* offline */ }
+}
+
+function applyTemplate(face, key) {
+  const t = S.wall.templates.find(x => x.key === key);
+  const old = face.widgets;
+  face.widgets = t.slots.map((sl, i) => {
+    const src = old[i];
+    let kind = src ? src.kind : sl.kind;
+    let opts = src ? clone(src.opts) : {};
+    const box = {w: sl.w, h: sl.h};
+    if (!fits(kind, box)) { kind = sl.kind; opts = {}; }
+    return {id: src ? src.id : undefined, kind, x: sl.x, y: sl.y, w: sl.w, h: sl.h, opts: {...defaultsFor(kind), ...opts}};
+  });
+  face.template = key;
+  ED.sel = Math.min(ED.sel, face.widgets.length - 1);
+}
+
+function defaultsFor(kind) {
+  return Object.fromEntries(SPEC(kind).options.map(o => [o.key, o.default]));
+}
+
+const overlaps = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+function free(cand, skip) {
+  return cand.x >= 0 && cand.y >= 0 && cand.x + cand.w <= COLS && cand.y + cand.h <= ROWS &&
+    ED.face.widgets.every((w, i) => i === skip || !overlaps(cand, w));
+}
+
+function addWidget(kind) {
+  const spec = SPEC(kind);
+  const sizes = [];
+  for (let w = spec.size[0]; w >= spec.min[0]; w--) for (let h = spec.size[1]; h >= spec.min[1]; h--) sizes.push([w, h]);
+  sizes.sort((a, b) => b[0] * b[1] - a[0] * a[1]);
+  for (const [w, h] of sizes) for (let y = 0; y + h <= ROWS; y++) for (let x = 0; x + w <= COLS; x++) {
+    if (free({x, y, w, h}, -1)) {
+      ED.face.template = null;
+      ED.face.widgets.push({kind, x, y, w, h, opts: defaultsFor(kind)});
+      ED.sel = ED.face.widgets.length - 1;
+      ED.pane = 'widget';
+      edRender(); edChanged();
+      return true;
+    }
+  }
+  toast('No room left. Make a widget smaller first.');
+  return false;
+}
+
+function wireEditor(root) {
+  const ov = $('#ed-ov', root);
+
+  root.addEventListener('click', async e => {
+    const t = e.target.closest('[data-ed]');
+    if (!t || t.disabled) return;
+    const f = ED.face;
+    const w = f.widgets[ED.sel];
+    switch (t.dataset.ed) {
+      case 'pane': ED.pane = t.dataset.val; edControls(); break;
+      case 'kind':
+        if (w && w.kind !== t.dataset.kind) {
+          w.kind = t.dataset.kind; w.opts = defaultsFor(w.kind);
+          edRender(); edChanged();
+        }
+        break;
+      case 'opt': {
+        const key = t.dataset.opt;
+        let val = t.dataset.val;
+        const spec = SPEC(w.kind).options.find(o => o.key === key);
+        if (spec.type === 'color') val = val || null;
+        w.opts[key] = val;
+        edControls(); edChanged();
+        break;
+      }
+      case 'tpl': applyTemplate(f, t.dataset.t); edRender(); edChanged(); break;
+      case 'custom': f.template = null; edRender(); edChanged(); break;
+      case 'secs': f.seconds = t.dataset.val ? +t.dataset.val : null; edControls(); edChanged(); break;
+      case 'fcolor': f[t.dataset.k] = t.dataset.val || null; edControls(); edChanged(); break;
+      case 'add': pickKind(); break;
+      case 'remove':
+        if (f.widgets.length > 1) {
+          f.widgets.splice(ED.sel, 1); f.template = null; ED.sel = 0;
+          edRender(); edChanged();
+        }
+        break;
+      case 'team': pickTeam(w); break;
+      case 'cd-new': newCountdown(id => { w.opts.countdown_id = id; edControls(); edChanged(); }); break;
+      case 'done': ED.sheet.close(); break;
+      case 'cancel': ED.cancelled = true; ED.sheet.close(); break;
+      case 'delete':
+        if (t.dataset.sure) {
+          ED.cancelled = true; ED.isNew = false;
+          await act(DEL('/api/wall/faces/' + f.id), 'Face deleted');
+          ED.sheet.close();
+        } else {
+          t.dataset.sure = '1'; t.textContent = 'Tap again to delete';
+          setTimeout(() => { if (t.isConnected) { delete t.dataset.sure; t.innerHTML = ICON.trash + 'Delete face'; } }, 3500);
+        }
+        break;
+    }
+  });
+
+  root.addEventListener('change', e => {
+    const t = e.target;
+    const w = ED.face && ED.face.widgets[ED.sel];
+    if (t.id === 'ed-onpanel') { ED.onPanel = t.checked; if (!t.checked) POST('/api/wall/preview/stop').catch(() => {}); else edPreview(); }
+    else if (t.dataset.ch === 'opt') { w.opts[t.dataset.opt] = t.checked; edControls(); edChanged(); }
+    else if (t.dataset.ch === 'opt-select') { w.opts[t.dataset.opt] = t.value || null; edChanged(); }
+    else if (t.dataset.color === 'opt') { w.opts[t.dataset.opt] = t.value.toUpperCase(); edControls(); edChanged(); }
+    else if (t.dataset.color === 'fcolor') { ED.face[t.dataset.k] = t.value.toUpperCase(); edControls(); edChanged(); }
+  });
+  root.addEventListener('input', e => {
+    const t = e.target;
+    if (t.id === 'ed-name') { ED.face.name = t.value; ED.dirty = true; }
+    if (t.dataset.ch === 'opt-text') { ED.face.widgets[ED.sel].opts[t.dataset.opt] = t.value; edChanged(); }
+  });
+
+  // Selecting, moving and resizing on the preview itself.
+  let drag = null;
+  const cellAt = ev => {
+    const r = ov.getBoundingClientRect();
+    return {x: Math.floor((ev.clientX - r.left) / r.width * COLS), y: Math.floor((ev.clientY - r.top) / r.height * ROWS)};
+  };
+  ov.addEventListener('pointerdown', ev => {
+    const handle = ev.target.closest('[data-h]');
+    const box = ev.target.closest('[data-w]');
+    if (!box) return;
+    const i = +box.dataset.w;
+    if (i !== ED.sel) {
+      ED.sel = i; ED.pane = 'widget';
+      edOverlay(); edControls();
+      if (!ED.face.template) {
+        // Re-grab the freshly drawn element so a drag can start right away.
+        drag = {i, mode: 'move', start: cellAt(ev), orig: {...ED.face.widgets[i]}};
+        dragging = true;
+      }
+      return;
+    }
+    if (ED.face.template) return;
+    ev.preventDefault();
+    ov.setPointerCapture(ev.pointerId);
+    drag = {i, mode: handle ? 'resize' : 'move', start: cellAt(ev), orig: {...ED.face.widgets[i]}};
+    dragging = true;
+  });
+  ov.addEventListener('pointermove', ev => {
+    if (!drag) return;
+    const c = cellAt(ev), o = drag.orig;
+    const spec = SPEC(o.kind);
+    let cand;
+    if (drag.mode === 'move') {
+      cand = {x: Math.max(0, Math.min(COLS - o.w, o.x + c.x - drag.start.x)),
+              y: Math.max(0, Math.min(ROWS - o.h, o.y + c.y - drag.start.y)), w: o.w, h: o.h};
+    } else {
+      cand = {x: o.x, y: o.y, w: Math.max(spec.min[0], Math.min(COLS - o.x, c.x - o.x + 1)),
+              h: Math.max(spec.min[1], Math.min(ROWS - o.y, c.y - o.y + 1))};
+    }
+    drag.cand = cand;
+    drag.ok = free(cand, drag.i);
+    let g = $('.ghost', ov);
+    if (!g) { g = document.createElement('div'); g.className = 'ghost'; ov.append(g); }
+    g.classList.toggle('bad', !drag.ok);
+    g.style.gridColumn = `${cand.x + 1}/span ${cand.w}`;
+    g.style.gridRow = `${cand.y + 1}/span ${cand.h}`;
+  });
+  const end = () => {
+    if (!drag) return;
+    if (drag.cand && drag.ok) {
+      Object.assign(ED.face.widgets[drag.i], drag.cand);
+      edChanged();
+    }
+    drag = null;
+    dragging = false;
+    edOverlay();
+  };
+  ov.addEventListener('pointerup', end);
+  ov.addEventListener('pointercancel', end);
+}
+
+function pickKind() {
+  const sh = sheet({title: 'Add a widget', body: `<div class="kinds">${S.wall.widgets.map(k =>
+    `<button class="kind" data-k="${k.key}">${ICON[k.key] || ''}${esc(k.label)}</button>`).join('')}</div>`});
+  sh.body.addEventListener('click', e => {
+    const b = e.target.closest('[data-k]');
+    if (!b) return;
+    if (addWidget(b.dataset.k)) sh.close();
+  });
+}
+
+let teamCache = {};
+async function teamsFor(sport) {
+  if (!teamCache[sport]) teamCache[sport] = (await GET('/api/wall/teams?sport=' + sport)).teams;
+  return teamCache[sport];
+}
+
+function pickTeam(w) {
+  let [sport] = (w.opts.team || 'nfl:').split(':');
+  if (!SPORT[sport]) sport = 'nfl';
+  const sh = sheet({title: 'Choose a team', body: '<div id="tp-seg"></div><div id="tp-list" style="margin-top:14px"></div>'});
+  const draw = async () => {
+    $('#tp-seg', sh.body).innerHTML = seg(Object.entries(SPORT_SHORT), sport, 'data-sp', true);
+    const list = $('#tp-list', sh.body);
+    list.innerHTML = '<div class="empty">Loading teams…</div>';
+    const teams = await teamsFor(sport);
+    const groups = {};
+    teams.forEach(t => (groups[t.group || ''] = groups[t.group || ''] || []).push(t));
+    list.innerHTML = Object.entries(groups).map(([g, ts]) => `${g ? `<div class="pos">${esc(g)}</div>` : ''}
+      <div class="chips" style="padding:8px 2px">${ts.map(t =>
+        `<button class="chip" data-team="${esc(t.abbrev)}" aria-pressed="${w.opts.team === sport + ':' + t.abbrev}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`).join('');
+  };
+  sh.body.addEventListener('click', e => {
+    const s2 = e.target.closest('[data-sp]');
+    if (s2) { sport = s2.dataset.val; draw(); return; }
+    const b = e.target.closest('[data-team]');
+    if (!b) return;
+    w.opts.team = `${sport}:${b.dataset.team}`;
+    sh.close(); edControls(); edChanged();
+  });
+  draw();
+}
+
+function newCountdown(done) {
+  const sh = sheet({title: 'New countdown', right: '<button class="btn primary small" data-cd="add">Add</button>', body: `
+    <div class="group">
+      <div class="row"><input class="field" id="cd-label" maxlength="40" placeholder="What's it for? e.g. Kickoff"></div>
+      <div class="row"><input class="field" id="cd-when" type="datetime-local"></div>
+    </div>`});
+  sh.el.addEventListener('click', async e => {
+    if (!e.target.closest('[data-cd="add"]')) return;
+    const when = $('#cd-when', sh.el).value;
+    if (!when) { toast('Pick a date and time'); return; }
+    try {
+      const r = await POST('/api/countdowns', {label: $('#cd-label', sh.el).value.trim(), target_iso: new Date(when).toISOString()});
+      sh.close();
+      await refresh();
+      toast('Countdown added');
+      if (done) done(r.countdown);
+    } catch (err) { /* toasted */ }
+  });
+  setTimeout(() => $('#cd-label', sh.el).focus(), 280);
+}
+
+function faceMenu(id, i) {
+  const f = S.wall.faces.find(x => x.id === id);
+  const faces = S.wall.faces.map(x => x.id);
+  const move = d => {
+    const j = i + d;
+    if (j < 0 || j >= faces.length) return;
+    [faces[i], faces[j]] = [faces[j], faces[i]];
+    act(POST('/api/wall/order', {ids: faces}));
+  };
+  const acts = [
+    {label: 'Edit', run: () => editFace(f)},
+    {label: 'Show now', run: () => act(POST(`/api/wall/faces/${id}/show`), 'On the panel')},
+    {label: 'Duplicate', run: () => act(POST('/api/wall/faces', {...clone(f), name: f.name + ' copy'}), 'Duplicated')},
+  ];
+  if (i > 0) acts.push({label: 'Move earlier', run: () => move(-1)});
+  if (i < faces.length - 1) acts.push({label: 'Move later', run: () => move(1)});
+  acts.push({label: 'Delete', danger: true, run: () => act(DEL('/api/wall/faces/' + id), 'Face deleted')});
+  actionSheet(f.name, acts);
+}
+
+/* =====================================================================
+   SPORTS
+   ===================================================================== */
+function renderSports(s) {
+  const el = $('#tab-sports');
+  const tally = {};
+  s.games.forEach(g => { const t = tally[g.sport] || (tally[g.sport] = {live: 0, total: 0}); t.total++; if (g.state === 'live') t.live++; });
+  const key = JSON.stringify([s.active_sports, tally, s.all_favorites, s.favorites_only, s.schedule_mode,
+    s.schedule_with_live, s.schedule_look, s.rotate_seconds, s.include_finished, s.show_logos, s.logo_counts,
+    s.broadcast_delay, Math.round(s.broadcast_delay_actual || 0), s.cfb_filters, s.replay_id, s.replay_speed,
+    s.recordings.length, !!s.last_poll]);
+  const sports = s.sports;
+  paint(el, key, () => `
+    <div class="head"><h1>Sports</h1></div>
+    <h2>On the panel</h2>
+    <div class="group">${sports.map(sp => {
+      const on = s.active_sports.includes(sp);
+      const t = tally[sp];
+      const sub = !on ? 'Off' : t ? `${t.live ? t.live + ' live · ' : ''}${t.total} game${t.total === 1 ? '' : 's'}`
+        : s.last_poll ? 'No games right now' : 'Loading';
+      return row(`${SPORT[sp]}<small>${sub}</small>`, sw(on, `data-ch="sport" data-sport="${sp}" aria-label="${SPORT[sp]}"`));
+    }).join('')}</div>
+    ${s.active_sports.length > 1 ? `<p class="foot">Shown one league at a time: ${s.active_sports.map(x => SPORT_SHORT[x]).join(', then ')}.</p>` : ''}
+
+    <h2>Favourite teams</h2>
+    <div class="group">${sports.map(sp => {
+      const favs = (s.all_favorites || {})[sp] || [];
+      const only = (s.favorites_only || {})[sp];
+      return navRow(`${SPORT[sp]}${only ? '<small>Only these teams are shown</small>' : ''}`,
+        favs.length ? esc(favs.slice(0, 3).join(', ') + (favs.length > 3 ? ` +${favs.length - 3}` : '')) : 'None',
+        `data-act="favs" data-sport="${sp}"`);
+    }).join('')}</div>
+    <p class="foot">Favourites get scoring alerts.</p>
+
+    <h2>When nothing is live</h2>
+    <div class="group">
+      ${row('Show upcoming games', sw(s.schedule_mode, 'data-ch="schedule"'))}
+      <div class="row stack"><div class="top"><span>Also while games are live</span></div>
+        <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="schedule_with_live" data-sport="${sp}"
+          aria-pressed="${!!(s.schedule_with_live || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
+      <div class="row stack"><div class="top"><span>Upcoming game look</span></div>
+        ${seg(s.schedule_looks.map(l => [l.key, l.label]), s.schedule_look, 'data-act="set" data-key="schedule_look"', true)}</div>
+    </div>
+
+    <h2>Display</h2>
+    <div class="group">
+      ${sliderRow('Time on each game', s.rotate_seconds, FMT.secs, 2, 60, 1, 'data-set="rotate_seconds"')}
+      ${row('Include finished games', sw(s.include_finished, 'data-ch="set" data-key="include_finished"'))}
+      <div class="row stack"><div class="top"><span>Team logos</span></div>
+        <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="show_logos" data-sport="${sp}"
+          aria-pressed="${!!(s.show_logos || {})[sp]}" ${(s.logo_counts || {})[sp] ? '' : 'disabled title="No logos installed"'}>${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
+    </div>
+
+    <h2>Broadcast delay</h2>
+    <div class="group">${sliderRow('Hold the panel back', s.broadcast_delay, FMT.delay, 0, 300, 5, 'data-set="broadcast_delay"')}</div>
+    <p class="foot">${s.broadcast_delay > 0
+      ? `Showing what happened ${FMT.delay(Math.round(s.broadcast_delay_actual || s.broadcast_delay))} ago, so it never spoils your stream.`
+      : 'Match it to how far your stream runs behind live.'}</p>
+
+    ${s.active_sports.includes('cfb') ? `<h2>College football games</h2>
+      <div class="group"><div class="row stack"><div class="chips">${cfbCats(s).map(c =>
+        `<button class="chip" data-act="cfb" data-cat="${c.key}" title="${esc(c.title || c.label)}" aria-pressed="${s.cfb_filters.includes(c.key)}">${esc(c.label)}</button>`).join('')}</div></div></div>
+      <p class="foot">${s.cfb_filters.length ? 'Your favourites always show too.' : 'Nothing picked shows every game.'}</p>` : ''}
+
+    ${s.active_sports.includes('nfl') ? `<h2>NFL feed</h2>
+      <div class="group">
+        <div class="row"><select class="field" data-ch="replay">
+          <option value="live">Live games</option>
+          ${s.recordings.map(r => `<option value="${esc(r.id)}" ${r.id === s.replay_id ? 'selected' : ''}>Replay: ${esc(r.short_name)} ${esc(r.final_score || '')}</option>`).join('')}
+        </select></div>
+        ${s.replay_id ? sliderRow('Replay speed', s.replay_speed, FMT.times, 1, 40, 1, 'data-set="replay_speed"') : ''}
+      </div>` : ''}`);
+}
+
+function cfbCats(s) {
+  return [{key: 'top25', label: 'Top 25'}, {key: 'top50', label: 'Top 50'},
+    ...(s.cfb_conferences || []).map(c => ({key: 'conf:' + c.id, label: c.short, title: c.name}))];
+}
+
+async function favSheet(sport) {
+  const sh = sheet({title: `${SPORT[sport]} favourites`, body: '<div id="fv"></div>'});
+  let groups;
+  if (sport === 'cfb') {
+    groups = ((await GET('/api/cfb/teams')).conferences || []).map(c => [c.name, c.teams]);
+  } else {
+    const teams = await teamsFor(sport);
+    const g = {};
+    teams.forEach(t => (g[t.group] = g[t.group] || []).push(t));
+    groups = Object.entries(g);
+  }
+  const draw = () => {
+    const favs = (S.all_favorites || {})[sport] || [];
+    $('#fv', sh.body).innerHTML = `
+      <div class="group">${row('Only show games with these teams', sw((S.favorites_only || {})[sport], `data-fo="${sport}"`))}</div>
+      ${groups.map(([g, ts]) => `<div class="pos">${esc(g)}</div><div class="chips" style="padding:8px 2px">${ts.map(t =>
+        `<button class="chip" data-fav="${esc(t.abbrev)}" aria-pressed="${favs.includes(t.abbrev)}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`).join('')}
+      ${favs.length ? `<div style="margin-top:16px"><button class="btn quiet" data-clear="1">Clear all</button></div>` : ''}`;
+  };
+  sh.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-fav]');
+    if (b) { b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+             await act(POST(`/api/favorite/${sport}/${encodeURIComponent(b.dataset.fav)}`)); draw(); }
+    if (e.target.closest('[data-clear]')) { await act(POST(`/api/favorites/${sport}/clear`)); draw(); }
+  });
+  sh.body.addEventListener('change', async e => {
+    if (e.target.dataset.fo) {
+      await save({favorites_only: {...S.favorites_only, [sport]: e.target.checked}});
+      draw();
+    }
+  });
+  draw();
+}
+
+/* =====================================================================
+   PICKS: bets and fantasy
+   ===================================================================== */
+let selecting = false;
+const selected = new Set();
+
+function renderPicks(s) {
+  const el = $('#tab-picks');
+  const key = JSON.stringify([picksPane, selecting, [...selected], s.bets, s.parlays, s.replay_id, s.bet_styles,
+    s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.fantasy,
+    s.fantasy_styles, s.fantasy_durations]);
+  paint(el, key, () => `
+    <div class="head"><h1>Picks</h1>
+      ${picksPane === 'bets' ? `<button class="btn primary" data-act="bet-new">${ICON.plus}Add bet</button>`
+        : `<button class="btn primary" data-act="ft-new">${ICON.plus}New team</button>`}</div>
+    <div class="tabs-mini">${seg([['bets', 'Bets'], ['fantasy', 'Fantasy']], picksPane, 'data-act="picks-pane"', true)}</div>
+    ${picksPane === 'bets' ? betsPane(s) : fantasyPane(s)}`);
+}
+
+function betRow(b, selectable) {
+  const pct = Math.round((b.fraction || 0) * 100);
+  const status = b.stale ? '<span class="pill">Off the schedule</span>'
+    : `<span class="pill ${b.status === 'hit' ? 'ok' : b.status === 'live' ? 'on' : b.status === 'busted' ? 'live' : ''}">${esc(b.status === 'busted' ? 'Lost' : b.status.charAt(0).toUpperCase() + b.status.slice(1))}</span>`;
+  return `<div class="row">
+    ${selectable ? `<input type="checkbox" class="check" data-ch="sel" data-id="${b.id}" ${selected.has(b.id) ? 'checked' : ''} aria-label="Select">` : ''}
+    <div class="label"><b style="font-weight:600">${esc(titleCase(b.player_name))}</b>
+      <small>${SPORT_SHORT[b.sport]} · ${esc(b.team)} · ${esc(b.goal_text)} ${esc(b.stat_label)}</small>
+      <div class="bar-track"><i class="${b.status}" style="width:${pct}%"></i></div></div>
+    <div style="text-align:right"><div class="num" style="font-weight:650">${esc(b.display || '–')}</div>${status}</div>
+    <button class="iconbtn" data-act="bet-del" data-id="${b.id}" aria-label="Delete">${ICON.close}</button>
+  </div>`;
+}
+const titleCase = s => String(s || '').toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+
+function betsPane(s) {
+  const bets = s.bets || [];
+  const grouped = new Set();
+  let html = '';
+  if (s.replay_id) html += `<div class="alertbar">Bet tracking pauses during a replay.
+      <span style="flex:1"></span><button class="btn small" data-act="replay-live">Back to live</button></div><div style="height:12px"></div>`;
+  for (const p of s.parlays || []) {
+    const legs = bets.filter(b => b.parlay_id === p.id);
+    if (!legs.length) continue;
+    legs.forEach(l => grouped.add(l.id));
+    html += `<div class="group" style="margin-bottom:12px">
+      <div class="parlay-head">${esc(p.name)}<span class="pill ${p.status === 'hit' ? 'ok' : p.status === 'busted' ? 'live' : ''}">${p.hit} of ${p.total} legs</span>
+        <span style="flex:1"></span><button class="btn small quiet" data-act="parlay-del" data-id="${p.id}">Ungroup</button></div>
+      ${legs.map(l => betRow(l, false)).join('')}</div>`;
+  }
+  const straight = bets.filter(b => !grouped.has(b.id));
+  if (straight.length) html += `<div class="group">${straight.map(b => betRow(b, selecting)).join('')}</div>`;
+  if (!bets.length) html += `<div class="group"><div class="empty"><b>No bets yet</b>Add a player prop and the panel tracks it play by play.</div></div>`;
+  if (straight.length > 1) {
+    html += selecting
+      ? `<div class="group" style="margin-top:12px"><div class="row"><div class="inline" style="flex:1">
+           <input class="field" id="pl-name" placeholder="Parlay name" maxlength="24">
+           <button class="btn primary" data-act="parlay-make" ${selected.size < 2 ? 'disabled' : ''}>Group ${selected.size || ''}</button>
+           <button class="btn quiet" data-act="select-off">Cancel</button></div></div></div>`
+      : `<div style="margin-top:12px"><button class="btn" data-act="select-on">Group into a parlay</button></div>`;
+  }
+  html += `<h2>Bet alerts</h2><div class="group">
+    ${row('Show bets between games', sw(s.bets_in_rotation, 'data-ch="set" data-key="bets_in_rotation"'))}
+    ${row('Show the whole parlay after a leg', sw(s.parlay_context, 'data-ch="plctx"'))}
+    ${s.parlay_context ? sliderRow('Each parlay screen', s.parlay_page_seconds, FMT.secs, 3, 20, 0.5, 'data-plpage="1"') : ''}
+  </div>${styleRows('bet', s.bet_categories, s.bet_styles, s.bet_durations, s.duration_range)}`;
+  return html;
+}
+
+const STYLE_HINT = {
+  parlay_hit: 'Every leg in', bet_hit: 'A straight bet lands', leg_hit: 'One leg of a parlay lands',
+  bet_progress: 'The number moved', touchdown: 'Any TD', big_play: 'A gain of 25+ yards',
+  touch: 'A catch or a run', kicking: 'Field goals and extra points', defense: 'Turnovers and defensive scores',
+};
+function styleRows(kind, cats, styles, durations, rangeLimits) {
+  const [lo, hi] = rangeLimits || [3, 20];
+  return `<h2>${kind === 'bet' ? 'How each bet alert looks' : 'How each fantasy alert looks'}</h2>
+    <div class="group">${(cats || []).map(c => {
+      const st = (styles || {})[c.key] || 'full';
+      const secs = (durations || {})[c.key] ?? 6;
+      return `<div class="row stack">
+        <div class="top"><span>${esc(c.label)}<small class="muted" style="display:block;font-size:13px">${esc(STYLE_HINT[c.key] || '')}</small></span>
+          <button class="btn small quiet" data-act="style-test" data-kind="${kind}" data-cat="${c.key}" ${st === 'off' ? 'disabled' : ''}>Test</button></div>
+        ${seg([['full', 'Full screen'], ['banner', 'Bottom bar'], ['off', 'Off']], st, `data-act="style" data-kind="${kind}" data-cat="${c.key}"`, true)}
+        ${st === 'off' ? '' : `<div class="top" style="margin:10px 0 0"><span class="muted" style="font-size:14px">On screen for</span><span class="value" data-out>${secs}s</span></div>
+          ${range(secs, lo, hi, 0.5, `data-dur="${kind}" data-cat="${c.key}" data-fmt="secs"`)}`}
+      </div>`;
+    }).join('')}</div>`;
+}
+
+function fantasyPane(s) {
+  const f = s.fantasy || {teams: []};
+  let html = f.teams.map(t => `<div class="group" style="margin-bottom:12px">
+      <div class="parlay-head">${esc(t.name)}<span class="pill">${t.starters} of ${t.total} starting</span>
+        <span style="flex:1"></span><button class="iconbtn" data-act="ft-menu" data-id="${t.id}" aria-label="Team options">${ICON.more}</button></div>
+      ${t.groups.map(g => `<div class="pos">${esc(g.position)}</div>${g.players.map(p => row(
+        `${esc(p.name)}<small>${esc(p.team || '')}${p.starting ? '' : ' · Bench'}</small>`,
+        `${sw(p.starting, `data-ch="starting" data-id="${p.id}" aria-label="Starting"`)}
+         <button class="iconbtn" data-act="fp-del" data-id="${p.id}" aria-label="Remove">${ICON.close}</button>`)).join('')}`).join('')}
+      <button class="row" data-act="fp-new" data-id="${t.id}"><div class="label" style="color:var(--signal);font-weight:600">Add player</div>${ICON.plus}</button>
+    </div>`).join('');
+  if (!f.teams.length) html = `<div class="group"><div class="empty"><b>No fantasy teams yet</b>Add your starters and the panel calls out their big plays.</div></div>`;
+  return html + `<p class="foot">Switched-on players are tracked. Bench players stay quiet.</p>` +
+    styleRows('fantasy', s.fantasy_categories, s.fantasy_styles, s.fantasy_durations, s.duration_range);
+}
+
+/* ---- add a bet: a short guided form ---------------------------------- */
+async function betSheet() {
+  const sports = ['nfl', 'mlb'].filter(sp => S.games.some(g => g.sport === sp));
+  if (!sports.length) { toast('Turn on NFL or MLB to bet on their games'); return; }
+  const B = {sport: sports[0], game: '', team: '', player: '', stat: '', dir: 'over', allPlayers: false, allStats: false,
+             catalog: [], players: [], curated: false};
+  const sh = sheet({title: 'Add bet', right: '<button class="btn primary small" data-b="add">Add</button>', body: '<div id="bf"></div>'});
+  const box = () => $('#bf', sh.body);
+  let seq = 0;
+
+  const loadCatalog = async () => { B.catalog = (await GET('/api/bets/catalog?sport=' + B.sport)).stats || []; };
+  const loadPlayers = async () => {
+    const mine = ++seq;
+    B.players = null; draw();
+    try {
+      const r = await GET(`/api/bets/roster?sport=${B.sport}&team=${encodeURIComponent(B.team)}&full=${B.allPlayers}`);
+      if (mine !== seq) return;
+      B.players = r.players || []; B.curated = !!r.curated;
+      B.player = B.players[0] ? B.players[0].id + '|' + B.players[0].name : '';
+    } catch (e) { B.players = []; }
+    draw();
+  };
+  const order = {live: 0, pre: 1, final: 2};
+  const games = () => S.games.filter(g => g.sport === B.sport)
+    .sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3));
+  const posOf = () => { const p = (B.players || []).find(x => x.id + '|' + x.name === B.player); return p ? p.position : ''; };
+  const stats = () => {
+    const pos = posOf();
+    const known = new Set(B.catalog.flatMap(st => st.positions || []));
+    return !B.allStats && pos && known.has(pos) ? B.catalog.filter(st => (st.positions || []).includes(pos)) : B.catalog;
+  };
+  const pickGame = id => {
+    B.game = id;
+    const g = games().find(x => x.id === id);
+    B.team = g ? g.away.abbrev : '';
+    loadPlayers();
+  };
+
+  function draw() {
+    const g = games().find(x => x.id === B.game);
+    const st = stats();
+    if (!st.some(x => x.key === B.stat)) B.stat = st[0] ? st[0].key : '';
+    const market = B.catalog.find(x => x.key === B.stat);
+    const fixed = market && market.fixed_goal != null;
+    const byPos = {};
+    (B.players || []).forEach(p => (byPos[p.position || 'Other'] = byPos[p.position || 'Other'] || []).push(p));
+    const goalEl = $('#bf-goal', sh.body);
+    const goal = goalEl ? goalEl.value : '';
+    box().innerHTML = `
+      ${sports.length > 1 ? `<div style="margin-bottom:12px">${seg(sports.map(x => [x, SPORT_SHORT[x]]), B.sport, 'data-b="sport"', true)}</div>` : ''}
+      <div class="group">
+        <div class="row"><select class="field" data-bc="game" aria-label="Game">${games().map(x =>
+          `<option value="${esc(x.id)}" ${x.id === B.game ? 'selected' : ''}>${esc(x.away.abbrev)} @ ${esc(x.home.abbrev)} · ${esc(x.state === 'pre' ? whenText(x.start_utc) : gameStatus(x))}</option>`).join('')}</select></div>
+        ${g ? `<div class="row">${seg([[g.away.abbrev, g.away.abbrev], [g.home.abbrev, g.home.abbrev]], B.team, 'data-b="team"', true)}</div>` : ''}
+        <div class="row">${B.players === null ? '<span class="muted">Loading players…</span>'
+          : `<select class="field" data-bc="player" aria-label="Player">${Object.entries(byPos).map(([pos, ps]) =>
+            `<optgroup label="${esc(pos)}">${ps.map(p => `<option value="${esc(p.id + '|' + p.name)}" ${p.id + '|' + p.name === B.player ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('')}</select>`}</div>
+        ${B.curated || B.allPlayers ? row('Show every player', sw(B.allPlayers, 'data-bc="allp"')) : ''}
+        <div class="row"><select class="field" data-bc="stat" aria-label="Stat">${st.map(x =>
+          `<option value="${esc(x.key)}" ${x.key === B.stat ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>
+        ${row('Show every market', sw(B.allStats, 'data-bc="alls"'))}
+      </div>
+      ${fixed ? `<p class="foot">${esc(market.label)} hits on his first touchdown.</p>` : `
+      <h2>Goal</h2>
+      <div class="group">
+        <div class="row">${seg([['over', 'Over'], ['under', 'Under']], B.dir, 'data-b="dir"', true)}</div>
+        <div class="row"><input class="field" id="bf-goal" type="number" inputmode="decimal" min="0" step="1"
+          placeholder="${B.dir === 'over' ? 'e.g. 80 means 80 or more' : 'e.g. 1 means 1 or fewer'}" value="${esc(goal)}"></div>
+      </div>
+      <p class="foot">A sportsbook line like 4.5 works too. It's rounded to the goal it means.</p>`}`;
+  }
+
+  sh.el.addEventListener('click', async e => {
+    const t = e.target.closest('[data-b]');
+    if (!t) return;
+    const k = t.dataset.b;
+    if (k === 'sport') { B.sport = t.dataset.val; await loadCatalog(); pickGame((games()[0] || {}).id || ''); }
+    if (k === 'team') { B.team = t.dataset.val; loadPlayers(); }
+    if (k === 'dir') { B.dir = t.dataset.val; draw(); }
+    if (k === 'add') {
+      const market = B.catalog.find(x => x.key === B.stat);
+      const fixed = market && market.fixed_goal != null;
+      const goal = parseFloat(($('#bf-goal', sh.body) || {}).value);
+      if (!B.game || !B.player || (!fixed && isNaN(goal))) { toast(fixed ? 'Pick a player' : 'Enter a goal'); return; }
+      const [pid, pname] = B.player.split('|');
+      try {
+        await POST('/api/bets', {sport: B.sport, game_id: B.game, player_id: pid, player_name: pname, team: B.team,
+          stat: B.stat, direction: fixed ? 'over' : B.dir, goal: fixed ? null : goal});
+        sh.close(); toast('Bet added'); refresh();
+      } catch (err) { /* toasted */ }
+    }
+  });
+  sh.el.addEventListener('change', e => {
+    const k = e.target.dataset.bc;
+    if (k === 'game') pickGame(e.target.value);
+    if (k === 'player') { B.player = e.target.value; draw(); }
+    if (k === 'stat') { B.stat = e.target.value; draw(); }
+    if (k === 'allp') { B.allPlayers = e.target.checked; loadPlayers(); }
+    if (k === 'alls') { B.allStats = e.target.checked; draw(); }
+  });
+  await loadCatalog();
+  pickGame((games()[0] || {}).id || '');
+}
+
+/* ---- fantasy sheets --------------------------------------------------- */
+function teamNameSheet(title, current, onSave) {
+  const sh = sheet({title, right: '<button class="btn primary small" data-f="ok">Save</button>',
+    body: `<div class="group"><div class="row"><input class="field" id="ft-name" maxlength="24" value="${esc(current || '')}" placeholder="Team name"></div></div>`});
+  sh.el.addEventListener('click', async e => {
+    if (!e.target.closest('[data-f="ok"]')) return;
+    const name = $('#ft-name', sh.el).value.trim();
+    if (!name) { toast('Give it a name'); return; }
+    await onSave(name); sh.close();
+  });
+  setTimeout(() => $('#ft-name', sh.el).focus(), 280);
+}
+
+async function fantasyPlayerSheet(teamId) {
+  const nfl = await teamsFor('nfl');
+  const P = {team: nfl[0] ? nfl[0].abbrev : '', pos: 'QB', players: null, pick: ''};
+  const CODES = {QB: ['QB'], RB: ['RB', 'FB'], WR: ['WR'], TE: ['TE'], K: ['PK', 'K'], DEF: []};
+  const sh = sheet({title: 'Add player', right: '<button class="btn primary small" data-p="add">Add</button>', body: '<div id="fp"></div>'});
+  const load = async () => {
+    if (P.pos === 'DEF') { P.players = [{id: 'DEF:' + P.team, name: P.team + ' D/ST'}]; P.pick = P.players[0].id + '|' + P.players[0].name; draw(); return; }
+    P.players = null; draw();
+    try {
+      const all = (await GET(`/api/bets/roster?sport=nfl&team=${encodeURIComponent(P.team)}&full=true`)).players || [];
+      const match = all.filter(p => CODES[P.pos].includes(p.position));
+      P.players = match.length ? match : all;
+    } catch (e) { P.players = []; }
+    P.pick = P.players[0] ? P.players[0].id + '|' + P.players[0].name : '';
+    draw();
+  };
+  const draw = () => {
+    $('#fp', sh.body).innerHTML = `<div class="group">
+      <div class="row"><select class="field" data-pc="team" aria-label="NFL team">${nfl.map(t =>
+        `<option value="${esc(t.abbrev)}" ${t.abbrev === P.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
+      <div class="row">${seg(['QB', 'RB', 'WR', 'TE', 'K', 'DEF'].map(x => [x, x]), P.pos, 'data-p="pos"', true)}</div>
+      <div class="row">${P.players === null ? '<span class="muted">Loading…</span>' : `<select class="field" data-pc="pick" aria-label="Player">${P.players.map(p =>
+        `<option value="${esc(p.id + '|' + p.name)}">${esc(p.name)}</option>`).join('')}</select>`}</div></div>`;
+  };
+  sh.el.addEventListener('click', async e => {
+    const t = e.target.closest('[data-p]');
+    if (!t) return;
+    if (t.dataset.p === 'pos') { P.pos = t.dataset.val; load(); }
+    if (t.dataset.p === 'add') {
+      if (!P.pick) return;
+      const [id, name] = P.pick.split('|');
+      try {
+        await POST('/api/fantasy/players', {team_id: teamId, athlete_id: id, name, position: P.pos, team: P.team});
+        sh.close(); toast(`${name} added`); refresh();
+      } catch (err) { /* toasted */ }
+    }
+  });
+  sh.el.addEventListener('change', e => {
+    if (e.target.dataset.pc === 'team') { P.team = e.target.value; load(); }
+    if (e.target.dataset.pc === 'pick') P.pick = e.target.value;
+  });
+  load();
+}
+
+/* =====================================================================
+   SETTINGS
+   ===================================================================== */
+let wifiNets = null, scanning = false;
+
+function renderSettings(s) {
+  const el = $('#tab-settings');
+  const net = s.network || {};
+  let theme = 'auto';
+  try { theme = localStorage.getItem('sportsbug.theme') || 'auto'; } catch (e) { /* private mode */ }
+  const key = JSON.stringify([net, wifiNets, scanning, s.alerts_enabled, s.alert_seconds, s.demo, s.brightness, theme]);
+  paint(el, key, () => `
+    <div class="head"><h1>Settings</h1></div>
+    ${net.supported ? `<h2>Wi-Fi</h2><div class="group">
+      ${row(`${esc(net.hotspot ? 'Setup hotspot is on' : net.online ? net.ssid || 'Connected' : 'Not connected')}
+        <small>${esc(wifiDetail(net))}</small>`, `<button class="btn small" data-act="wifi-scan" ${scanning ? 'disabled' : ''}>${scanning ? 'Scanning…' : 'Scan'}</button>`)}
+      ${(wifiNets || []).map((n, i) => navRow(`${esc(n.ssid)}<small>${n.secured ? 'Secured' : 'Open'} · ${n.signal}%</small>`, null, `data-act="wifi-pick" data-i="${i}"`)).join('')}
+      ${wifiNets && !wifiNets.length ? '<div class="empty">No networks found. Try again.</div>' : ''}
+      </div>
+      ${(net.known || []).length ? `<h2>Saved networks</h2><div class="group">${net.known.map((n, i) =>
+        row(esc(n), `<button class="iconbtn" data-act="wifi-forget" data-i="${i}" aria-label="Forget">${ICON.trash}</button>`)).join('')}</div>` : ''}` : ''}
+
+    <h2>Panel</h2>
+    <div class="group">${sliderRow('Brightness', s.brightness, FMT.pct, 5, 100, 5, 'data-set="brightness"')}</div>
+
+    <h2>Alerts</h2>
+    <div class="group">
+      ${row('Scoring alerts<small>Favourite teams take over the panel when they score</small>', sw(s.alerts_enabled, 'data-ch="set" data-key="alerts_enabled"'))}
+      ${sliderRow('Alert length', s.alert_seconds, FMT.secs, 2, 30, 1, 'data-set="alert_seconds"')}
+      <button class="row" data-act="alert-test"><div class="label">Show a test alert</div>${ICON.play}</button>
+    </div>
+
+    <h2>Demo</h2>
+    <div class="group"><button class="row" data-act="demo"><div class="label">${s.demo && s.demo.running ? 'Stop the demo' : 'Run the demo'}
+      <small>${s.demo && s.demo.running ? esc(s.demo.step) : 'Two minutes of games, alerts and a parlay landing. Your settings come back after.'}</small></div>${ICON.play}</button></div>
+
+    <h2>This page</h2>
+    <div class="group"><div class="row"><div class="label">Appearance</div>
+      ${seg([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], theme, 'data-act="theme"')}</div></div>
+
+    <h2>About</h2>
+    <div class="group">${row('Version', '<span class="value">2</span>')}</div>
+    <p class="foot">To go back to version 1, see "Versions" in the README.</p>`);
+}
+
+function wifiDetail(net) {
+  const lj = net.last_join;
+  if (net.joining) return 'Joining now…';
+  if (lj && !lj.ok) return "Last try didn't work: " + lj.detail;
+  if (net.hotspot) return 'Pick your network below to get the panel online.';
+  if (net.online) return `${net.ip} · sportsbug.local:8080`;
+  return 'The setup hotspot starts if this lasts.';
+}
+
+function wifiJoin(n) {
+  const sh = sheet({title: n.ssid, right: '<button class="btn primary small" data-w="join">Join</button>',
+    body: `${n.secured ? `<div class="group"><div class="row"><input class="field" id="wf-pass" type="password" placeholder="Wi-Fi password" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>` : ''}
+      <p class="foot">If you're on the SPORTSBUG hotspot, your phone will disconnect while the panel switches. Rejoin your Wi-Fi and open sportsbug.local:8080.</p>`});
+  sh.el.addEventListener('click', async e => {
+    if (!e.target.closest('[data-w="join"]')) return;
+    try {
+      await POST('/api/wifi/connect', {ssid: n.ssid, password: n.secured ? $('#wf-pass', sh.el).value || null : null});
+      sh.close(); toast('Joining ' + n.ssid);
+    } catch (err) { toast('Connection dropped while switching. That is normal.'); sh.close(); }
+  });
+  if (n.secured) setTimeout(() => $('#wf-pass', sh.el).focus(), 280);
+}
+
+function applyTheme() {
+  let t = 'auto';
+  try { t = localStorage.getItem('sportsbug.theme') || 'auto'; } catch (e) { /* private mode */ }
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = t;
+}
+
+/* =====================================================================
+   events: one listener per type, routed by data attributes
+   ===================================================================== */
+const ACTIONS = {
+  mode: t => save({lifestyle_mode: t.dataset.val === 'wall'}, t.dataset.val === 'wall' ? 'Showing the wall' : 'Showing sports'),
+  next: () => act(POST('/api/next')),
+  unpin: () => act(POST('/api/pin')),
+  pin: t => act(POST('/api/pin/' + encodeURIComponent(t.dataset.id))),
+  dismiss: () => act(POST('/api/alert/dismiss')),
+  demo: () => act(POST(S.demo && S.demo.running ? '/api/demo/stop' : '/api/demo/start')),
+  'alert-test': () => act(POST('/api/alert/test'), 'Test alert sent'),
+  set: t => save({[t.dataset.key]: t.dataset.val}),
+  map: t => save({[t.dataset.key]: {...S[t.dataset.key], [t.dataset.sport]: !(S[t.dataset.key] || {})[t.dataset.sport]}}),
+  favs: t => favSheet(t.dataset.sport),
+  cfb: t => {
+    const next = new Set(S.cfb_filters);
+    next.has(t.dataset.cat) ? next.delete(t.dataset.cat) : next.add(t.dataset.cat);
+    act(POST('/api/cfb/filters', {filters: [...next]}));
+  },
+  'new-face': () => newFace(),
+  'edit-face': t => editFace(S.wall.faces.find(f => f.id === t.dataset.id)),
+  'show-face': t => act(POST(`/api/wall/faces/${t.dataset.id}/show`), 'On the panel'),
+  'face-menu': t => faceMenu(t.dataset.id, +t.dataset.i),
+  'wx-save': async () => {
+    const loc = $('#wx-loc').value.trim();
+    if (!loc) return;
+    $('#wx-loc').blur();
+    await act(POST('/api/weather/location', {location: loc}), 'Location saved');
+  },
+  'cd-new': () => newCountdown(),
+  'cd-del': t => act(DEL('/api/countdowns/' + t.dataset.id), 'Countdown removed'),
+  'picks-pane': t => { picksPane = t.dataset.val; render(); },
+  'bet-new': () => betSheet(),
+  'bet-del': t => act(DEL('/api/bets/' + t.dataset.id)),
+  'parlay-del': t => act(DEL('/api/parlays/' + t.dataset.id)),
+  'select-on': () => { selecting = true; selected.clear(); render(); },
+  'select-off': () => { selecting = false; selected.clear(); render(); },
+  'parlay-make': async () => {
+    const name = ($('#pl-name') || {}).value || 'Parlay';
+    await act(POST('/api/parlays', {name, bet_ids: [...selected]}), 'Parlay made');
+    selecting = false; selected.clear(); render();
+  },
+  'replay-live': () => act(POST('/api/replay/live')),
+  style: t => {
+    const url = t.dataset.kind === 'bet' ? '/api/bets/styles' : '/api/fantasy/styles';
+    act(POST(url, {styles: {[t.dataset.cat]: t.dataset.val}}));
+  },
+  'style-test': t => act(POST(`${t.dataset.kind === 'bet' ? '/api/bets/alert-test' : '/api/fantasy/test'}?category=${t.dataset.cat}`), 'Sent to the panel'),
+  'ft-new': () => teamNameSheet('New fantasy team', '', name => act(POST('/api/fantasy/teams', {name}), 'Team added')),
+  'ft-menu': t => {
+    const team = S.fantasy.teams.find(x => x.id === t.dataset.id);
+    actionSheet(team.name, [
+      {label: 'Rename', run: () => teamNameSheet('Rename team', team.name, name => act(POST(`/api/fantasy/teams/${team.id}/rename`, {name})))},
+      {label: 'Delete team', danger: true, run: () => act(DEL('/api/fantasy/teams/' + team.id), 'Team deleted')},
+    ]);
+  },
+  'fp-new': t => fantasyPlayerSheet(t.dataset.id),
+  'fp-del': t => act(DEL('/api/fantasy/players/' + t.dataset.id)),
+  'wifi-scan': async () => {
+    scanning = true; render();
+    try { wifiNets = (await GET('/api/wifi/scan')).networks; } catch (e) { wifiNets = []; }
+    scanning = false; render();
+  },
+  'wifi-pick': t => wifiJoin(wifiNets[+t.dataset.i]),
+  'wifi-forget': t => act(POST('/api/wifi/forget/' + encodeURIComponent(S.network.known[+t.dataset.i])), 'Forgotten'),
+  theme: t => {
+    try { localStorage.setItem('sportsbug.theme', t.dataset.val); } catch (e) { /* private mode */ }
+    applyTheme(); render(true);
+  },
+};
+
+document.addEventListener('click', e => {
+  if (e.target.closest('.sheet')) return;   // sheets wire their own
+  const t = e.target.closest('[data-act]');
+  if (!t || t.disabled) return;
+  const fn = ACTIONS[t.dataset.act];
+  if (fn) fn(t, e);
+});
+document.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"][data-act]')) {
+    e.preventDefault(); e.target.click();
+  }
+  if (e.key === 'Enter' && e.target.id === 'wx-loc') ACTIONS['wx-save']();
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.closest('.sheet')) return;
+  const ch = t.dataset.ch;
+  if (ch === 'set') save({[t.dataset.key]: t.checked});
+  if (ch === 'sport') act(POST('/api/sports/' + t.dataset.sport));
+  if (ch === 'schedule') act(POST('/api/schedule_mode/' + (t.checked ? '1' : '0')));
+  if (ch === 'face-active') act(POST(`/api/wall/faces/${t.dataset.id}/active?active=${t.checked}`));
+  if (ch === 'replay') act(POST('/api/replay/' + encodeURIComponent(t.value)));
+  if (ch === 'plctx') act(POST('/api/bets/parlay-context', {enabled: t.checked}));
+  if (ch === 'starting') act(POST(`/api/fantasy/players/${t.dataset.id}/starting`));
+  if (ch === 'sel') { t.checked ? selected.add(t.dataset.id) : selected.delete(t.dataset.id); render(); }
+  if (t.type === 'range') {
+    dragging = false;
+    if (t.dataset.set) save({[t.dataset.set]: +t.value});
+    if (t.dataset.plpage) act(POST('/api/bets/parlay-context', {page_seconds: +t.value}));
+    if (t.dataset.dur) {
+      const url = t.dataset.dur === 'bet' ? '/api/bets/styles' : '/api/fantasy/styles';
+      act(POST(url, {durations: {[t.dataset.cat]: +t.value}}));
+    }
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.type !== 'range') return;
+  dragging = true;
+  fillRange(t);
+  const out = t.closest('.row') && $('[data-out]', t.closest('.row'));
+  const fmt = FMT[t.dataset.fmt];
+  if (out && fmt) out.textContent = fmt(t.value);
+});
+['pointerup', 'pointercancel'].forEach(ev => document.addEventListener(ev, () => {
+  // A drag that ends without a value change still has to release the guard.
+  setTimeout(() => { if (!$('.overlay .ghost')) dragging = false; }, 0);
+}));
+
+/* =====================================================================
+   render + poll
+   ===================================================================== */
+function render(force) {
+  if (!S) return;
+  if (force) $$('main > section').forEach(s => { s._key = null; });
+  const sub = $('#brand-sub');
+  if (sub) sub.textContent = S.lifestyle_mode ? 'Showing the wall' : 'Showing sports';
+  ({now: renderNow, wall: renderWall, sports: renderSports, picks: renderPicks, settings: renderSettings})[tab](S);
+}
+
+let offline = false;
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    S = await r.json();
+    if (offline) { offline = false; toast('Back online'); }
+    render();
+  } catch (e) {
+    if (!offline) { offline = true; toast("Can't reach the panel"); }
+  }
+}
+
+applyTheme();
+try { const t = localStorage.getItem('sportsbug.v2.tab'); if (t) tab = t; } catch (e) { /* private mode */ }
+setTab(['now', 'wall', 'sports', 'picks', 'settings'].includes(tab) ? tab : 'now');
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 2000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
