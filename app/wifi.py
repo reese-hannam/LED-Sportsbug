@@ -152,7 +152,9 @@ def status() -> dict:
         if name == HOTSPOT_NAME:
             hotspot = True
         elif typ == "802-11-wireless":
-            ssid = name
+            # The profile's name isn't the network's: Imager's are called
+            # "netplan-wlan0-<network>", and that's not what anyone should see.
+            ssid = _ssid_of(name)
 
     ip = None
     for dev, _typ, state, addr in _fields(
@@ -178,10 +180,14 @@ def status() -> dict:
 def _list_networks(rescan: bool) -> list[dict]:
     """Networks the radio can see, strongest first, one entry per SSID."""
     args = ["-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
-    if rescan:
-        args += ["--rescan", "yes"]
+    rows = _fields(args + ["--rescan", "yes"], 3) if rescan else []
+    if not rows:
+        # NetworkManager refuses a rescan soon after its own last one, and that
+        # refusal fails the whole command. The list it already has is recent,
+        # and far better than reporting that nothing is in range.
+        rows = _fields(args, 3)
     seen: dict = {}
-    for ssid, signal, security in _fields(args, 3):
+    for ssid, signal, security in rows:
         if not ssid or ssid == HOTSPOT_SSID:
             continue
         try:
@@ -211,10 +217,26 @@ def scan() -> list[dict]:
     return list(_remembered) if status()["hotspot"] else nets
 
 
-def known() -> list[str]:
-    """Networks already saved, so the UI can show what it will rejoin."""
+def _saved_profiles() -> list[str]:
+    """Names of the saved Wi-Fi profiles, the setup hotspot aside."""
     return [name for name, typ in _fields(["-t", "-f", "NAME,TYPE", "connection", "show"], 2)
             if typ == "802-11-wireless" and name != HOTSPOT_NAME]
+
+
+def _ssid_of(profile: str) -> str:
+    """The network a profile joins, or the profile's own name if nmcli won't say."""
+    ok, got = _run(["-g", "802-11-wireless.ssid", "connection", "show", "id", profile])
+    return got.strip() if ok and got.strip() else profile
+
+
+def known() -> list[str]:
+    """Networks already saved, by network name, so the UI can show what it will rejoin."""
+    out = []
+    for name in _saved_profiles():
+        ssid = _ssid_of(name)
+        if ssid not in out:
+            out.append(ssid)
+    return out
 
 
 def _profiles_for(ssid: str) -> list[str]:
@@ -224,12 +246,7 @@ def _profiles_for(ssid: str) -> list[str]:
     "netplan-wlan0-Home WiFi" from the OS installer -- so the name alone can't
     be trusted to find them.
     """
-    out = []
-    for name in known():
-        ok, got = _run(["-g", "802-11-wireless.ssid", "connection", "show", name])
-        if ok and got.strip() == ssid:
-            out.append(name)
-    return out
+    return [name for name in _saved_profiles() if _ssid_of(name) == ssid]
 
 
 def _await_network(ssid: str, timeout: float = SCAN_WAIT_SECONDS) -> bool:
@@ -294,10 +311,10 @@ def _connect(ssid: str, password: str | None) -> tuple[bool, str]:
         ok, out = _run(args, timeout=45)
 
     if ok and _wait_online():
-        name = status()["ssid"] or ssid
         # Remembered, and preferred over anything else on every boot from now.
-        _run(["connection", "modify", "id", name, "connection.autoconnect", "yes",
-              "connection.autoconnect-priority", KNOWN_PRIORITY])
+        for name in _profiles_for(ssid):
+            _run(["connection", "modify", "id", name, "connection.autoconnect", "yes",
+                  "connection.autoconnect-priority", KNOWN_PRIORITY])
         return True, f"Joined {ssid}."
 
     # It didn't work. A profile saved with a wrong password would be retried on
@@ -318,7 +335,11 @@ def _connect(ssid: str, password: str | None) -> tuple[bool, str]:
 
 
 def forget(ssid: str) -> bool:
-    return _run(["connection", "delete", ssid])[0]
+    """Drop every saved profile for this network, whatever each is called."""
+    names = _profiles_for(ssid) or [ssid]
+    # Every one is tried, even after a failure -- all() alone would stop early.
+    results = [_run(["connection", "delete", "id", name])[0] for name in names]
+    return all(results)
 
 
 def start_hotspot() -> tuple[bool, str]:
