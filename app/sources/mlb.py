@@ -186,6 +186,11 @@ class MLBSource(Source):
         self.date = date
         self._session = requests.Session()
 
+    def previous_week(self) -> list[Game]:
+        """Baseball plays every day, so "last time" means yesterday's slate."""
+        day = (datetime.date.fromisoformat(self.date) if self.date else datetime.date.today())
+        return MLBSource(date=(day - datetime.timedelta(days=1)).isoformat()).fetch()
+
     def fetch(self) -> list[Game]:
         d = self.date or datetime.date.today().isoformat()
         r = self._session.get(

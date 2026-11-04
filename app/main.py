@@ -35,7 +35,7 @@ from .render import (mlb_bug, nfl_bug, cfb_bug, logos, schedule_bug, alert as al
                      bet_alert, bets_page, fantasy_alert,
                      lifestyle_clock, lifestyle_weather, lifestyle_message,
                      lifestyle_countdown, lifestyle_faces, lifestyle_theme,
-                     setup_screen)
+                     setup_screen, final_bug)
 from .render import widgets as w
 from .wall import render as wall_render
 
@@ -47,6 +47,9 @@ WEATHER_RETRY_SECONDS = 60
 # Team widgets for a sport that isn't on the sports rotation get their own,
 # slower poll -- a score beside a clock doesn't need the rotation's cadence.
 WALL_TEAM_POLL_SECONDS = 45
+# Last week's results don't change, so they're fetched rarely: once when
+# switched on, then often enough to roll over when a new week begins.
+RECAP_POLL_SECONDS = 900
 
 # How often a game with a bet or a fantasy starter in it has its play list
 # checked. This is what decides how soon after a play its alerts can appear,
@@ -428,6 +431,8 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
     weather_generation = -1
     wall_sources: dict[str, object] = {}
     next_wall_poll: dict[str, float] = {}
+    next_recap_poll: dict[str, float] = {}
+    recap_generation = -1
 
     while not stop.is_set():
         # Independent of the per-sport loop below and of lifestyle_mode: kept
@@ -453,6 +458,7 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
             sources = {sp: build_source(state, sp) for sp in active}
             # Poll every sport immediately on a rebuild.
             next_poll = {sp: 0.0 for sp in active}
+            next_recap_poll.clear()
             # Scores from the previous selection would diff into nonsense
             # events -- a sport switching off and back on is not a score change.
             detector.reset()
@@ -484,6 +490,20 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
             except Exception as e:  # noqa: BLE001 -- a side poll must not stop the main one
                 state.set_error(f"wall {sport}: {type(e).__name__}: {e}")
             next_wall_poll[sport] = time.time() + WALL_TEAM_POLL_SECONDS
+
+        if recap_generation != state.recap_generation:
+            recap_generation = state.recap_generation
+            next_recap_poll.clear()
+        for sport, source in (list(sources.items()) if not state.demo_running else []):
+            if not state.recap.get(sport) or time.time() < next_recap_poll.get(sport, 0.0):
+                continue
+            fetch = getattr(source, "previous_week", None)
+            try:
+                if fetch:
+                    state.set_recap(sport, fetch())
+            except Exception as e:  # noqa: BLE001 -- a side poll must not stop the main one
+                state.set_error(f"{sport} last week: {type(e).__name__}: {e}")
+            next_recap_poll[sport] = time.time() + RECAP_POLL_SECONDS
 
         now = time.time()
         # A demo run (app/demo.py) owns the panel: it installs its own games
@@ -816,6 +836,8 @@ def main():
                 # fifteen pixels black.
                 if game.state == PRE:
                     schedule_bug.draw(canvas, game, state.schedule_look)
+                elif game.state == FINAL:
+                    final_bug.draw(canvas, game)
                 else:
                     RENDERERS[game.sport].draw(canvas, game)
             elif screen[1] == "props":

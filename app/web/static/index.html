@@ -3,15 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ECEEF1" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0B0C0E" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<!-- Home-screen app: opens full-screen, with its own icon and name, and the
+     page draws under the status bar (the safe-area insets keep it clear). -->
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sports Bug">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
 <title>Sports Bug</title>
-<link rel="preload" href="/fonts/InstrumentSans.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <div class="app">
+  <!-- The small title that settles into a glass bar once the big one scrolls away -->
+  <header class="topbar" id="topbar" aria-hidden="true"><span id="topbar-title">Now</span></header>
   <nav class="tabs" role="tablist" aria-label="Sections">
     <div class="brand">Sports Bug<small id="brand-sub">Control</small></div>
     <button role="tab" data-tab="now" aria-selected="true">

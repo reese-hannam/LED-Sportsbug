@@ -602,6 +602,21 @@ def check_alerts():
 
 # -- frame budget -----------------------------------------------------------
 
+class _BoundsCanvas:
+    """Records any pixel drawn off the 128 x 64 panel."""
+    width, height = WIDTH, HEIGHT
+
+    def __init__(self):
+        self.outside = []
+
+    def SetPixel(self, x, y, r, g, b):
+        if not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+            self.outside.append((x, y))
+
+    def Clear(self):
+        pass
+
+
 class NullCanvas:
     width, height = WIDTH, HEIGHT
 
@@ -734,6 +749,45 @@ def check_wall(quick=False):
                                          {"kind": "nope"}], "color": "red"})
     check("wall/overlaps and junk are dropped", len(hostile["widgets"]) == 1, hostile)
     print(f"  {len(fc.TEMPLATES)} templates, v1 migration, hostile faces cleaned")
+
+    # Every typeface and weight at the times that run widest, in the slots a
+    # clock most often fills. Which digit is widest differs by face, and
+    # sizing off the wrong one put AM/PM off the edge of the panel.
+    from app.wall import type as tp
+    spilled = []
+    hours = range(24) if not quick else (2, 10, 14, 23)
+    for tpl in ("hero", "hero_date", "stack", "split"):
+        for fam in tp.FAMILY_KEYS:
+            for wt in tp.WEIGHT_KEYS:
+                face = fc.from_template(tpl)
+                clock_w = face["widgets"][0]
+                clock_w["opts"].update(font=fam, weight=wt, seconds=True)
+                x0, y0 = clock_w["x"] * fc.CELL, clock_w["y"] * fc.CELL
+                x1, y1 = x0 + clock_w["w"] * fc.CELL, y0 + clock_w["h"] * fc.CELL
+                for hour in hours:
+                    for minute in (0, 47, 58):
+                        t = datetime.datetime(2026, 11, 3, hour, minute, 58).astimezone()
+                        p = wr.Painter()
+                        wd.draw_clock(p, (x0, y0, x1 - x0, y1 - y0), clock_w["opts"],
+                                      wr.Ctx(st, face, t))
+                        bb = p.img.getbbox()
+                        if bb and (bb[0] < x0 or bb[1] < y0 or bb[2] > x1 or bb[3] > y1):
+                            spilled.append(f"{tpl}/{fam}/{wt} {t:%H:%M}")
+    check("wall/clocks fit at every time", not spilled, spilled[:5])
+
+    # Finals get their own screen; every sport's must stay on the panel.
+    from app.render import final_bug
+    from app.sources.base import FINAL
+    finals = 0
+    for sport, a, h, period in (("nfl", "BAL", "BUF", "F/OT"), ("mlb", "CLE", "NYY", "F/10"),
+                                ("cfb", "MICH", "OSU", "F")):
+        g = Game("f", sport, Team(a, 10), Team(h, 36), state=FINAL, period=period,
+                 start_utc="2026-11-02T18:00:00Z", detail={"rank_away": 5})
+        canvas = _BoundsCanvas()
+        final_bug.draw(canvas, g)
+        finals += 1
+        check(f"wall/final {sport} stays on the panel", not canvas.outside, canvas.outside[:3])
+    print(f"  clocks at {len(hours) * 3} times in every face and weight; {finals} final screens")
 
     if quick:
         return

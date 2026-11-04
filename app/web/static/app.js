@@ -43,8 +43,11 @@ const POST = (u, b) => call('POST', u, b);
 const PUT = (u, b) => call('PUT', u, b);
 const DEL = u => call('DELETE', u);
 async function act(p, done) {
-  try { await p; if (done) toast(done); } catch (e) { /* toasted */ }
-  await refresh();
+  let r = null;
+  try { r = await p; if (done) toast(done); } catch (e) { /* toasted */ }
+  // Settings and mode changes answer with the whole new state -- use it,
+  // rather than asking the Pi for the same thing a second time.
+  if (r && r.games && r.wall) { S = r; render(); } else await refresh();
 }
 const save = (patch, done) => act(POST('/api/settings', patch), done);
 
@@ -80,55 +83,67 @@ const ICON = {
 };
 
 /* ---- the LED look ----------------------------------------------------- */
-// The panel's own picture (a 128x64 PNG from the server) drawn as dots in
-// a bezel. Small thumbnails skip the dots -- at a pixel and a half per LED
-// they'd just read as grey.
+// The panel's own picture (a 128x64 PNG from the server) drawn as dots in a
+// bezel. Done in a handful of whole-canvas operations rather than one per
+// LED: the picture is scaled up, cut into dots by a repeating dot pattern,
+// given a soft glow, and laid over a grid of unlit dots. The old way drew
+// ten thousand circles per picture on every refresh, and that was the lag.
 const PANEL_W = 128, PANEL_H = 64;
 const scratch = document.createElement('canvas');
 scratch.width = PANEL_W; scratch.height = PANEL_H;
 const sctx = scratch.getContext('2d', {willReadFrequently: true});
+const patterns = new Map();   // dot pitch -> {lit, unlit} canvases
+
+function dotTiles(p) {
+  if (patterns.has(p)) return patterns.get(p);
+  const make = color => {
+    const t = document.createElement('canvas');
+    t.width = t.height = p;
+    const c = t.getContext('2d');
+    c.fillStyle = color;
+    c.beginPath(); c.arc(p / 2, p / 2, p * 0.42, 0, 6.2832); c.fill();
+    return t;
+  };
+  const tiles = {lit: make('#fff'), unlit: make('#17181C')};
+  patterns.set(p, tiles);
+  return tiles;
+}
 
 function drawLED(cv, data) {
   if (!cv || !data) return;
   cv._data = data;
   const dpr = window.devicePixelRatio || 1;
   const cssW = cv.getBoundingClientRect().width || 300;
-  const W = Math.max(PANEL_W, Math.round(cssW * dpr));
-  const H = Math.round(W / 2);
+  // A whole number of device pixels per LED, so the dot pattern lines up.
+  const p = Math.max(1, Math.round(cssW * dpr / PANEL_W));
+  const W = p * PANEL_W, H = p * PANEL_H;
   if (cv.width !== W) { cv.width = W; cv.height = H; }
   const c = cv.getContext('2d');
-  const p = W / PANEL_W;
-  c.fillStyle = '#000';
-  c.fillRect(0, 0, W, H);
-  if (p < 2.6) {
-    sctx.putImageData(data, 0, 0);
-    c.imageSmoothingEnabled = false;
-    c.drawImage(scratch, 0, 0, W, H);
+  sctx.putImageData(data, 0, 0);
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, W, H);
+  c.imageSmoothingEnabled = false;
+  c.drawImage(scratch, 0, 0, W, H);
+  if (p < 3) {                       // a thumbnail: dots would just read as grey
+    c.globalCompositeOperation = 'destination-over';
+    c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
+    c.globalCompositeOperation = 'source-over';
     return;
   }
-  const d = data.data, r = p * 0.42;
-  c.fillStyle = '#15171B';
-  c.beginPath();
-  for (let y = 0; y < PANEL_H; y++) for (let x = 0; x < PANEL_W; x++) {
-    const i = (y * PANEL_W + x) * 4;
-    if (d[i] | d[i + 1] | d[i + 2]) continue;
-    const cx = (x + .5) * p, cy = (y + .5) * p;
-    c.moveTo(cx + r, cy); c.arc(cx, cy, r, 0, 6.2832);
-  }
-  c.fill();
-  // A soft halo first, then the LED itself: reads as light, not as paint.
-  for (const [alpha, rad] of [[0.22, p * 0.78], [1, r]]) {
-    c.globalAlpha = alpha;
-    for (let y = 0; y < PANEL_H; y++) for (let x = 0; x < PANEL_W; x++) {
-      const i = (y * PANEL_W + x) * 4;
-      if (!(d[i] | d[i + 1] | d[i + 2])) continue;
-      c.fillStyle = `rgb(${d[i]},${d[i + 1]},${d[i + 2]})`;
-      c.beginPath();
-      c.arc((x + .5) * p, (y + .5) * p, rad, 0, 6.2832);
-      c.fill();
-    }
-  }
+  const tiles = dotTiles(p);
+  c.globalCompositeOperation = 'destination-in';
+  c.fillStyle = c.createPattern(tiles.lit, 'repeat');
+  c.fillRect(0, 0, W, H);
+  // Under the dots: a soft glow (the same picture, scaled smoothly), then
+  // the unlit LEDs, then black.
+  c.globalCompositeOperation = 'destination-over';
+  c.globalAlpha = 0.32; c.imageSmoothingEnabled = true;
+  c.drawImage(scratch, 0, 0, W, H);
   c.globalAlpha = 1;
+  c.fillStyle = c.createPattern(tiles.unlit, 'repeat');
+  c.fillRect(0, 0, W, H);
+  c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
+  c.globalCompositeOperation = 'source-over';
 }
 
 function imageData(src) {
@@ -151,11 +166,16 @@ async function paintThumb(cv) {
   if (thumbCache.has(url)) { drawLED(cv, thumbCache.get(url)); return; }
   try {
     const data = await imageData(url);
+    if (thumbCache.size > 60) thumbCache.clear();
     thumbCache.set(url, data);
     drawLED(cv, data);
   } catch (e) { /* the face was deleted mid-load */ }
 }
-window.addEventListener('resize', () => $$('canvas').forEach(cv => cv._data && drawLED(cv, cv._data)));
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => $$('canvas').forEach(cv => cv._data && drawLED(cv, cv._data)), 120);
+});
 
 /* ---- painting sections without fighting the user ---------------------- */
 function busy(el) {
@@ -176,7 +196,7 @@ function hydrate(el) {
 }
 function fillRange(r) {
   const pct = (r.value - r.min) / (r.max - r.min) * 100;
-  r.style.setProperty('--fill', pct + '%');
+  r.style.setProperty('--fill-pct', pct + '%');
 }
 
 /* ---- small builders --------------------------------------------------- */
@@ -192,10 +212,30 @@ const row = (label, right, attrs = '') =>
   `<div class="row" ${attrs}><div class="label">${label}</div>${right}</div>`;
 const navRow = (label, value, attrs) =>
   `<button class="row" type="button" ${attrs}><div class="label">${label}</div>${value != null ? `<span class="value">${value}</span>` : ''}${ICON.chev}</button>`;
+const UNIT = {secs: 's', pct: '%', times: '×', delay: 's'};
+// A slider for getting close, a number box for getting it exact. Both send
+// the same setting; whichever you touch updates the other.
+function slider(value, min, max, step, attrs, unit, label) {
+  return `<div class="slide">${range(value, min, max, step, attrs)}
+    <input class="num-in" type="number" inputmode="decimal" min="${min}" max="${max}" step="${step}"
+      value="${value}" ${attrs} data-num="1" aria-label="${esc(label)}"><span class="unit">${unit}</span></div>`;
+}
 function sliderRow(label, value, fmt, min, max, step, attrs) {
-  return `<div class="row stack"><div class="top"><span>${label}</span>
-    <span class="value" data-out>${fmt(value)}</span></div>
-    ${range(value, min, max, step, attrs + ` data-fmt="${fmt.name}"`)}</div>`;
+  return `<div class="row stack"><div class="top"><span>${label}</span></div>
+    ${slider(value, min, max, step, attrs, UNIT[fmt.name] || '', label)}</div>`;
+}
+
+/* ---- collapsible groups, remembered per phone -------------------------- */
+const FOLD_KEY = 'sportsbug.v2.fold.';
+function isFolded(id, dflt) {
+  try { const v = localStorage.getItem(FOLD_KEY + id); return v === null ? !!dflt : v === '1'; }
+  catch (e) { return !!dflt; }
+}
+function fold(id, title, sub, body, closedByDefault) {
+  const closed = isFolded(id, closedByDefault);
+  return `<button class="fold" type="button" data-act="fold" data-fold="${esc(id)}" aria-expanded="${!closed}">
+      <span>${title}</span><span class="fold-sub">${sub}</span>${ICON.chev}</button>
+    <div class="fold-body" ${closed ? 'hidden' : ''}>${body}</div>`;
 }
 const FMT = {
   secs: v => `${v}s`,
@@ -214,8 +254,17 @@ function setTab(name) {
   try { localStorage.setItem('sportsbug.v2.tab', name); } catch (e) { /* private mode */ }
   window.scrollTo(0, 0);
   render();
+  updateTopbar();
 }
 $$('nav.tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+const TITLES = {now: 'Now', wall: 'Wall', sports: 'Sports', picks: 'Picks', settings: 'Settings'};
+function updateTopbar() {
+  const h = $(`#tab-${tab} h1`);
+  $('#topbar-title').textContent = TITLES[tab];
+  $('#topbar').classList.toggle('in', !!h && h.getBoundingClientRect().bottom < 4);
+}
+window.addEventListener('scroll', updateTopbar, {passive: true});
 
 /* =====================================================================
    NOW
@@ -228,14 +277,17 @@ function nowShowing(s) {
   if (s.lifestyle_mode) {
     const key = s.now_screen || '';
     const face = key.startsWith('wall:') && s.wall.faces.find(f => f.id === key.slice(5));
-    return face ? {title: face.name, sub: 'Wall face'} : {title: 'No faces on', sub: 'Turn one on in Wall'};
+    if (face) return {title: face.name, sub: 'Wall face'};
+    return s.wall.faces.some(f => f.active) ? {title: 'Switching to the wall', sub: ''}
+      : {title: 'No faces on', sub: 'Turn one on in Wall'};
   }
-  const g = s.games.find(x => x.id === s.now_showing);
+  const g = s.games.concat(s.recap_games || []).find(x => x.id === s.now_showing);
   if (g) {
     const pre = g.state === 'pre';
+    const recap = (s.recap_games || []).includes(g);
     return {
       title: `${g.away.abbrev} ${pre ? '@' : g.away.score + ' – ' + g.home.score} ${g.home.abbrev}`,
-      sub: (pre ? whenText(g.start_utc) : gameStatus(g)) +
+      sub: (pre ? whenText(g.start_utc) : gameStatus(g)) + (recap ? ' · Last week' : '') +
            (s.pinned_id === g.id ? ' · Pinned' : ''),
     };
   }
@@ -257,69 +309,93 @@ function whenText(iso) {
     d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
 }
 
+function winnerOf(g) {
+  if (g.state !== 'final' || g.away.score === g.home.score) return null;
+  return g.away.score > g.home.score ? 'away' : 'home';
+}
+
 function boardHTML(s) {
-  const g = s.games.find(x => x.id === s.now_showing);
+  const g = s.games.concat(s.recap_games || []).find(x => x.id === s.now_showing);
   if (!g) {
     return `<div class="board empty">${s.counts.total ? 'Showing your bets' : 'Nothing on right now'}</div>`;
   }
   const pre = g.state === 'pre';
-  const line = t => `<div class="line"><span class="bar" style="background:${esc(t.color)}"></span>
+  const won = winnerOf(g);
+  const line = (t, side) => `<div class="line ${won && won !== side ? 'lost' : ''}"><span class="bar" style="background:${esc(t.color)}"></span>
       <span class="ab">${esc(t.abbrev)}</span><span class="sc">${pre ? '' : esc(t.score)}</span></div>`;
-  const status = pre ? whenText(g.start_utc) : gameStatus(g);
-  return `<div class="board">${line(g.away)}${line(g.home)}<div class="st">${esc(status)}</div></div>`;
+  const status = pre ? whenText(g.start_utc) : g.state === 'final' ? `${gameStatus(g)} · ${dayText(g.start_utc)}` : gameStatus(g);
+  return `<div class="board">${line(g.away, 'away')}${line(g.home, 'home')}<div class="st">${esc(status)}</div></div>`;
 }
 
-let nowPng = {at: 0, busy: false};
+function dayText(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  return new Date().toDateString() === d.toDateString() ? 'Today'
+    : d.toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric'});
+}
+
+// The live picture asks "has it changed?" first. A clock changes once a
+// minute, so most polls come back 304 and nothing is downloaded or redrawn.
+let nowTag = '', nowData = null, nowBusy = false;
 async function refreshNowPanel() {
   const cv = $('#now-cv');
-  if (!cv || nowPng.busy) return;
-  nowPng.busy = true;
+  if (!cv || nowBusy) return;
+  if (!cv._data && nowData) drawLED(cv, nowData);
+  nowBusy = true;
   try {
-    const r = await fetch('/api/wall/now.png?t=' + Date.now());
+    const r = await fetch('/api/wall/now.png', {cache: 'no-store',
+      headers: nowTag && cv._data ? {'If-None-Match': nowTag} : {}});
     if (r.status === 200) {
+      nowTag = r.headers.get('ETag') || '';
       const url = URL.createObjectURL(await r.blob());
-      drawLED(cv, await imageData(url));
+      nowData = await imageData(url);
       URL.revokeObjectURL(url);
-    } else if (!cv._data) {
+      drawLED($('#now-cv'), nowData);
+    } else if (r.status === 204 && !cv._data) {
       drawLED(cv, new ImageData(PANEL_W, PANEL_H));
     }
   } catch (e) { /* offline -- keep the last picture */ }
-  nowPng.busy = false;
+  nowBusy = false;
 }
 
 function renderNow(s) {
   const el = $('#tab-now');
   const wall = !!s.lifestyle_mode;
   const shown = nowShowing(s);
-  const key = JSON.stringify([wall, wall ? Math.floor(Date.now() / 60000) : boardHTML(s), shown, s.pinned_id, s.alert && s.alert.label,
-    s.demo, s.brightness, wall ? s.wall.faces.map(f => [f.id, f.name, f.active]) : '',
-    wall ? s.now_screen : s.games.map(g => [g.id, g.state, g.away.score, g.home.score, g.period,
-      g.detail && g.detail.clock, g.id === s.now_showing, g.favorite]), s.active_sports]);
+  const gameKey = g => [g.id, g.state, g.away.score, g.home.score, g.period, g.detail && g.detail.clock,
+    g.id === s.now_showing, g.id === s.pinned_id];
+  const key = JSON.stringify([wall, wall ? Math.floor(Date.now() / 60000) : boardHTML(s), shown, s.pinned_id,
+    s.alert && s.alert.label, s.demo, s.brightness, wall ? s.wall.faces.map(f => [f.id, f.name, f.active, hashFace(f)]) : '',
+    wall ? s.now_screen : s.games.map(gameKey), (s.recap_games || []).map(gameKey), s.active_sports]);
   paint(el, key, () => `
-    <div class="head"><h1>Now</h1><span class="muted num" id="fresh"></span></div>
-    <div class="mode" role="group" aria-label="What the panel shows">
-      <button type="button" aria-pressed="${!wall}" data-act="mode" data-val="sports">${ICON.sports}Sports</button>
-      <button type="button" aria-pressed="${wall}" data-act="mode" data-val="wall">${ICON.wall}Wall</button>
-    </div>
-    <div class="bezel">${wall ? '<canvas id="now-cv" width="256" height="128" aria-label="What the panel is showing"></canvas>' : boardHTML(s)}
-      ${!wall && s.games.some(g => g.state === 'live') ? '<span class="tag"><span class="dot-live"></span>Live</span>' : ''}</div>
-    <div class="now-meta">
-      <div class="what">${esc(shown.title)}<small>${esc(shown.sub)}</small></div>
-      <div class="btns">
-        ${s.pinned_id && !wall ? `<button class="btn small" data-act="unpin">${ICON.pin}Unpin</button>` : ''}
-        <button class="btn small quiet" data-act="next">${ICON.skip}Skip</button>
+    <div class="head"><h1>Now</h1></div>
+    <div class="split">
+      <div class="sticky">
+        <div class="mode" role="group" aria-label="What the panel shows" data-on="${wall ? 'wall' : 'sports'}">
+          <button type="button" aria-pressed="${!wall}" data-act="mode" data-val="sports">${ICON.sports}Sports</button>
+          <button type="button" aria-pressed="${wall}" data-act="mode" data-val="wall">${ICON.wall}Wall</button>
+        </div>
+        <div class="bezel">${wall ? '<canvas id="now-cv" width="256" height="128" aria-label="What the panel is showing"></canvas>' : boardHTML(s)}
+          ${!wall && s.games.some(g => g.state === 'live') ? '<span class="tag"><span class="dot-live"></span>Live</span>' : ''}</div>
+        <div class="now-meta">
+          <div class="what">${esc(shown.title)}<small>${esc(shown.sub)}</small></div>
+          <div class="btns">
+            ${s.pinned_id && !wall ? `<button class="btn small" data-act="unpin">${ICON.pin}Unpin</button>` : ''}
+            <button class="btn small quiet" data-act="next">${ICON.skip}Skip</button>
+          </div>
+        </div>
+        ${s.alert ? `<div class="alertbar">${esc(s.alert.label || 'Alert')} on the panel
+           <span style="flex:1"></span><button class="btn small" data-act="dismiss">Dismiss</button></div>` : ''}
+        ${s.demo && s.demo.running ? `<div class="alertbar">Demo playing · ${esc(s.demo.step)}
+           <span style="flex:1"></span><button class="btn small" data-act="demo">Stop</button></div>` : ''}
       </div>
-    </div>
-    ${s.alert ? `<div class="alertbar">${esc(s.alert.label || 'Alert')} on the panel
-       <span style="flex:1"></span><button class="btn small" data-act="dismiss">Dismiss</button></div>` : ''}
-    ${s.demo && s.demo.running ? `<div class="alertbar">Demo playing · ${esc(s.demo.step)}
-       <span style="flex:1"></span><button class="btn small" data-act="demo">Stop</button></div>` : ''}
-    <h2>Brightness</h2>
-    <div class="group">${sliderRow('Panel brightness', s.brightness, FMT.pct, 5, 100, 5, 'data-set="brightness"')}</div>
-    ${wall ? nowFaces(s) : nowGames(s)}`);
+      <div>
+        <h2>Brightness</h2>
+        <div class="group">${sliderRow('Panel brightness', s.brightness, FMT.pct, 5, 100, 5, 'data-set="brightness"')}</div>
+        ${wall ? nowFaces(s) : nowGames(s)}
+      </div>
+    </div>`);
   if (wall) refreshNowPanel();
-  const fresh = $('#fresh');
-  if (fresh) fresh.textContent = s.stale_seconds == null ? '' : s.last_error ? 'Feed trouble' : '';
 }
 
 function nowFaces(s) {
@@ -333,29 +409,51 @@ function nowFaces(s) {
     </button>`).join('')}</div>`;
 }
 
+// Games come grouped by sport, each group folding away, and last week's
+// scores in a group of their own that starts folded -- a full Saturday of
+// college football is fifty-odd rows.
 function nowGames(s) {
-  const on = s.active_sports.map(x => SPORT_SHORT[x]).join(' · ');
-  const games = s.games;
-  return `<h2>Games <span style="font-weight:400">· ${esc(on)}</span></h2>
-    <div class="group games">${games.length ? games.map(g => gameRow(s, g)).join('')
-      : `<div class="empty">${esc(s.last_error || 'Games show up here once they’re on the schedule. Turn on more sports in Sports.')}</div>`}</div>
-    ${games.length ? '<p class="foot">Tap a game to keep it on the panel.</p>' : ''}`;
+  const by = {};
+  s.games.forEach(g => (by[g.sport] = by[g.sport] || []).push(g));
+  let html = '';
+  for (const sp of s.active_sports) {
+    const games = by[sp] || [];
+    if (!games.length) continue;
+    const live = games.filter(g => g.state === 'live').length;
+    const sub = `${live ? live + ' live · ' : ''}${games.length}`;
+    html += `<div class="group games">${fold('games-' + sp, SPORT[sp], sub, games.map(g => gameRow(s, g)).join(''))}</div>`;
+  }
+  const recap = s.recap_games || [];
+  if (recap.length) {
+    html += `<div class="group games">${fold('games-recap', 'Last week', String(recap.length),
+      recap.map(g => gameRow(s, g)).join(''), true)}</div>`;
+  }
+  if (!html) {
+    return `<h2>Games</h2><div class="group"><div class="empty">${esc(s.last_error ||
+      'Games show up here once they’re on the schedule. Turn on more sports in Sports.')}</div></div>`;
+  }
+  return `<h2>Games</h2>${html}<p class="foot">Tap a game to keep it on the panel.</p>`;
 }
 
 function gameRow(s, g) {
   const favs = (s.all_favorites || {})[g.sport] || [];
   const pre = g.state === 'pre';
+  const won = winnerOf(g);
   const side = pre ? whenText(g.start_utc)
-    : g.state === 'final' ? esc(gameStatus(g)) : `<span class="live">${esc(gameStatus(g))}</span>`;
-  const t = team => `<div class="t"><i style="background:${esc(team.color)}"></i>
-      <b class="${favs.includes(team.abbrev) ? 'fav' : ''}">${esc(team.abbrev)}</b>
+    : g.state === 'final' ? `${esc(gameStatus(g))}<div>${esc(dayText(g.start_utc))}</div>`
+    : `<span class="live">${esc(gameStatus(g))}</span>`;
+  const t = (team, which) => {
+    const lost = won && won !== which ? 'lost' : '';
+    return `<div class="t"><i style="background:${esc(team.color)}"></i>
+      <b class="${favs.includes(team.abbrev) ? 'fav' : ''} ${lost}">${esc(team.abbrev)}</b>
       <span class="muted" style="font-size:13px">${pre ? esc(team.record || '') : ''}</span>
-      <span class="s">${pre ? '' : esc(team.score)}</span></div>`;
+      <span class="s ${lost}">${pre ? '' : esc(team.score)}</span></div>`;
+  };
   const badge = g.id === s.pinned_id ? '<span class="pill on">Pinned</span>'
     : g.id === s.now_showing ? '<span class="pill">On now</span>' : '';
   return `<div class="row" data-act="pin" data-id="${esc(g.id)}" role="button" tabindex="0">
-      <div class="game-teams">${t(g.away)}${t(g.home)}</div>
-      <div class="game-side">${s.active_sports.length > 1 ? `<div>${SPORT_SHORT[g.sport]}</div>` : ''}${side}<div>${badge}</div></div>
+      <div class="game-teams">${t(g.away, 'away')}${t(g.home, 'home')}</div>
+      <div class="game-side">${side}<div>${badge}</div></div>
     </div>`;
 }
 
@@ -415,7 +513,7 @@ function renderWall(s) {
     <div class="group">
       ${s.countdowns.map(c => row(`${esc(c.label || 'Countdown')}<small>${esc(c.stale ? 'Passed' : untilText(c))}</small>`,
         `<button class="iconbtn" data-act="cd-del" data-id="${c.id}" aria-label="Delete">${ICON.trash}</button>`)).join('')}
-      <button class="row" data-act="cd-new"><div class="label" style="color:var(--signal);font-weight:600">Add countdown</div>${ICON.plus}</button>
+      <button class="row" data-act="cd-new"><div class="label" style="color:var(--tint);font-weight:600">Add countdown</div>${ICON.plus}</button>
     </div>`);
 }
 
@@ -458,7 +556,11 @@ function sheet({title, body, left, right, full, onClose}) {
   const onKey = e => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
   scrim.addEventListener('click', close);
-  el.addEventListener('click', e => { if (e.target.closest('[data-x="close"]')) close(); });
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-x="close"]')) close();
+    const f = e.target.closest('[data-act="fold"]');
+    if (f) ACTIONS.fold(f);
+  });
   if (typeof body === 'function') body(bodyEl, close); else bodyEl.innerHTML = body || '';
   requestAnimationFrame(() => { el.classList.add('in'); scrim.classList.add('in'); });
   return {el, body: bodyEl, close};
@@ -967,7 +1069,7 @@ function renderSports(s) {
   const key = JSON.stringify([s.active_sports, tally, s.all_favorites, s.favorites_only, s.schedule_mode,
     s.schedule_with_live, s.schedule_look, s.rotate_seconds, s.include_finished, s.show_logos, s.logo_counts,
     s.broadcast_delay, Math.round(s.broadcast_delay_actual || 0), s.cfb_filters, s.replay_id, s.replay_speed,
-    s.recordings.length, !!s.last_poll]);
+    s.recordings.length, !!s.last_poll, s.recap]);
   const sports = s.sports;
   paint(el, key, () => `
     <div class="head"><h1>Sports</h1></div>
@@ -993,13 +1095,28 @@ function renderSports(s) {
 
     <h2>When nothing is live</h2>
     <div class="group">
-      ${row('Show upcoming games', sw(s.schedule_mode, 'data-ch="schedule"'))}
-      <div class="row stack"><div class="top"><span>Also while games are live</span></div>
+      ${row('This week’s games<small>Upcoming games, with kickoff and the spread</small>', sw(s.schedule_mode, 'data-ch="schedule"'))}
+      <div class="row stack"><div class="top"><span>Last week’s scores<small class="muted" style="display:block;font-size:13px">Finals first, then this week’s games${s.sports.includes('mlb') ? '. Baseball shows yesterday’s.' : ''}</small></span></div>
+        <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="recap" data-sport="${sp}"
+          aria-pressed="${!!(s.recap || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
+      <div class="row stack"><div class="top"><span>Keep showing the schedule during live games</span></div>
         <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="schedule_with_live" data-sport="${sp}"
           aria-pressed="${!!(s.schedule_with_live || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
-      <div class="row stack"><div class="top"><span>Upcoming game look</span></div>
-        ${seg(s.schedule_looks.map(l => [l.key, l.label]), s.schedule_look, 'data-act="set" data-key="schedule_look"', true)}</div>
     </div>
+
+    <h2>How games look</h2>
+    <div class="group"><div class="row stack">
+      <div class="looks">${s.schedule_looks.map(l => `
+        <button class="look" data-act="set" data-key="schedule_look" data-val="${l.key}" aria-pressed="${l.key === s.schedule_look}">
+          <div class="bezel small"><canvas data-src="/static/looks/${l.key}.png"></canvas></div>
+          <div class="nm">${esc(l.label)}<small>${l.key === 'rows' ? 'Like a schedule' : 'Logos face off'}</small></div>
+        </button>`).join('')}</div>
+      <p class="foot" style="margin:12px 2px 4px">Upcoming games use the look you pick. Live games and finals have their own:</p>
+      <div class="looks">
+        <div class="look"><div class="bezel small"><canvas data-src="/static/looks/live.png"></canvas></div><div class="nm">Live</div></div>
+        <div class="look"><div class="bezel small"><canvas data-src="/static/looks/final.png"></canvas></div><div class="nm">Final</div></div>
+      </div>
+    </div></div>
 
     <h2>Display</h2>
     <div class="group">
@@ -1051,8 +1168,13 @@ async function favSheet(sport) {
     const favs = (S.all_favorites || {})[sport] || [];
     $('#fv', sh.body).innerHTML = `
       <div class="group">${row('Only show games with these teams', sw((S.favorites_only || {})[sport], `data-fo="${sport}"`))}</div>
-      ${groups.map(([g, ts]) => `<div class="pos">${esc(g)}</div><div class="chips" style="padding:8px 2px">${ts.map(t =>
-        `<button class="chip" data-fav="${esc(t.abbrev)}" aria-pressed="${favs.includes(t.abbrev)}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`).join('')}
+      ${groups.map(([g, ts]) => {
+        const chips = `<div class="chips" style="padding:10px 16px 14px">${ts.map(t =>
+          `<button class="chip" data-fav="${esc(t.abbrev)}" aria-pressed="${favs.includes(t.abbrev)}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`;
+        const picked = ts.filter(t => favs.includes(t.abbrev)).length;
+        return `<div class="group">${fold(`fav-${sport}-${g}`, esc(g), picked ? `${picked} picked` : String(ts.length),
+                                          chips, sport === 'cfb' && !picked)}</div>`;
+      }).join('')}
       ${favs.length ? `<div style="margin-top:16px"><button class="btn quiet" data-clear="1">Clear all</button></div>` : ''}`;
   };
   sh.body.addEventListener('click', async e => {
@@ -1114,10 +1236,10 @@ function betsPane(s) {
     const legs = bets.filter(b => b.parlay_id === p.id);
     if (!legs.length) continue;
     legs.forEach(l => grouped.add(l.id));
-    html += `<div class="group" style="margin-bottom:12px">
-      <div class="parlay-head">${esc(p.name)}<span class="pill ${p.status === 'hit' ? 'ok' : p.status === 'busted' ? 'live' : ''}">${p.hit} of ${p.total} legs</span>
-        <span style="flex:1"></span><button class="btn small quiet" data-act="parlay-del" data-id="${p.id}">Ungroup</button></div>
-      ${legs.map(l => betRow(l, false)).join('')}</div>`;
+    const sub = p.status === 'hit' ? 'Hit' : p.status === 'busted' ? 'Lost' : `${p.hit} of ${p.total} in`;
+    html += `<div class="group">${fold('pl-' + p.id, esc(p.name), sub,
+      `${legs.map(l => betRow(l, false)).join('')}
+       <button class="row" data-act="parlay-del" data-id="${p.id}"><div class="label" style="color:var(--tint)">Ungroup parlay</div></button>`)}</div>`;
   }
   const straight = bets.filter(b => !grouped.has(b.id));
   if (straight.length) html += `<div class="group">${straight.map(b => betRow(b, selecting)).join('')}</div>`;
@@ -1153,22 +1275,21 @@ function styleRows(kind, cats, styles, durations, rangeLimits) {
         <div class="top"><span>${esc(c.label)}<small class="muted" style="display:block;font-size:13px">${esc(STYLE_HINT[c.key] || '')}</small></span>
           <button class="btn small quiet" data-act="style-test" data-kind="${kind}" data-cat="${c.key}" ${st === 'off' ? 'disabled' : ''}>Test</button></div>
         ${seg([['full', 'Full screen'], ['banner', 'Bottom bar'], ['off', 'Off']], st, `data-act="style" data-kind="${kind}" data-cat="${c.key}"`, true)}
-        ${st === 'off' ? '' : `<div class="top" style="margin:10px 0 0"><span class="muted" style="font-size:14px">On screen for</span><span class="value" data-out>${secs}s</span></div>
-          ${range(secs, lo, hi, 0.5, `data-dur="${kind}" data-cat="${c.key}" data-fmt="secs"`)}`}
+        ${st === 'off' ? '' : `<div class="top" style="margin:12px 0 2px"><span class="muted" style="font-size:14px">On screen for</span></div>
+          ${slider(secs, lo, hi, 0.5, `data-dur="${kind}" data-cat="${c.key}"`, 's', c.label + ' time')}`}
       </div>`;
     }).join('')}</div>`;
 }
 
 function fantasyPane(s) {
   const f = s.fantasy || {teams: []};
-  let html = f.teams.map(t => `<div class="group" style="margin-bottom:12px">
-      <div class="parlay-head">${esc(t.name)}<span class="pill">${t.starters} of ${t.total} starting</span>
-        <span style="flex:1"></span><button class="iconbtn" data-act="ft-menu" data-id="${t.id}" aria-label="Team options">${ICON.more}</button></div>
-      ${t.groups.map(g => `<div class="pos">${esc(g.position)}</div>${g.players.map(p => row(
+  let html = f.teams.map(t => `<div class="group">${fold('ft-' + t.id, esc(t.name), `${t.starters} of ${t.total} starting`,
+      `${t.groups.map(g => `<div class="pos">${esc(g.position)}</div>${g.players.map(p => row(
         `${esc(p.name)}<small>${esc(p.team || '')}${p.starting ? '' : ' · Bench'}</small>`,
         `${sw(p.starting, `data-ch="starting" data-id="${p.id}" aria-label="Starting"`)}
          <button class="iconbtn" data-act="fp-del" data-id="${p.id}" aria-label="Remove">${ICON.close}</button>`)).join('')}`).join('')}
-      <button class="row" data-act="fp-new" data-id="${t.id}"><div class="label" style="color:var(--signal);font-weight:600">Add player</div>${ICON.plus}</button>
+      <button class="row" data-act="fp-new" data-id="${t.id}"><div class="label" style="color:var(--tint);font-weight:600">Add player</div>${ICON.plus}</button>
+      <button class="row" data-act="ft-menu" data-id="${t.id}"><div class="label">Rename or delete team</div>${ICON.chev}</button>`)}
     </div>`).join('');
   if (!f.teams.length) html = `<div class="group"><div class="empty"><b>No fantasy teams yet</b>Add your starters and the panel calls out their big plays.</div></div>`;
   return html + `<p class="foot">Switched-on players are tracked. Bench players stay quiet.</p>` +
@@ -1415,6 +1536,14 @@ function applyTheme() {
    events: one listener per type, routed by data attributes
    ===================================================================== */
 const ACTIONS = {
+  fold: t => {
+    const body = t.nextElementSibling;
+    const open = t.getAttribute('aria-expanded') !== 'true';
+    t.setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+    try { localStorage.setItem(FOLD_KEY + t.dataset.fold, open ? '0' : '1'); } catch (e) { /* private mode */ }
+    if (open) hydrate(body);
+  },
   mode: t => save({lifestyle_mode: t.dataset.val === 'wall'}, t.dataset.val === 'wall' ? 'Showing the wall' : 'Showing sports'),
   next: () => act(POST('/api/next')),
   unpin: () => act(POST('/api/pin')),
@@ -1508,13 +1637,19 @@ document.addEventListener('change', e => {
   if (ch === 'plctx') act(POST('/api/bets/parlay-context', {enabled: t.checked}));
   if (ch === 'starting') act(POST(`/api/fantasy/players/${t.dataset.id}/starting`));
   if (ch === 'sel') { t.checked ? selected.add(t.dataset.id) : selected.delete(t.dataset.id); render(); }
-  if (t.type === 'range') {
+  if (t.type === 'range' || t.dataset.num) {
     dragging = false;
-    if (t.dataset.set) save({[t.dataset.set]: +t.value});
-    if (t.dataset.plpage) act(POST('/api/bets/parlay-context', {page_seconds: +t.value}));
+    let v = parseFloat(t.value);
+    if (isNaN(v)) { t.value = t.closest('.slide').querySelector('input[type="range"]').value; return; }
+    v = Math.min(+t.max, Math.max(+t.min, v));
+    t.value = v;
+    const pair = t.closest('.slide');
+    if (pair) pair.querySelectorAll('input').forEach(i => { if (i !== t) { i.value = v; if (i.type === 'range') fillRange(i); } });
+    if (t.dataset.set) save({[t.dataset.set]: v});
+    if (t.dataset.plpage) act(POST('/api/bets/parlay-context', {page_seconds: v}));
     if (t.dataset.dur) {
       const url = t.dataset.dur === 'bet' ? '/api/bets/styles' : '/api/fantasy/styles';
-      act(POST(url, {durations: {[t.dataset.cat]: +t.value}}));
+      act(POST(url, {durations: {[t.dataset.cat]: v}}));
     }
   }
 });
@@ -1523,9 +1658,12 @@ document.addEventListener('input', e => {
   if (t.type !== 'range') return;
   dragging = true;
   fillRange(t);
-  const out = t.closest('.row') && $('[data-out]', t.closest('.row'));
-  const fmt = FMT[t.dataset.fmt];
-  if (out && fmt) out.textContent = fmt(t.value);
+  const box = t.closest('.slide') && t.closest('.slide').querySelector('.num-in');
+  if (box) box.value = t.value;
+});
+document.addEventListener('keydown', e => {
+  // Return in a number box applies it, like the slider letting go.
+  if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('num-in')) e.target.blur();
 });
 ['pointerup', 'pointercancel'].forEach(ev => document.addEventListener(ev, () => {
   // A drag that ends without a value change still has to release the guard.

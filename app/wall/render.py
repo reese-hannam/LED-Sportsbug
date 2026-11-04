@@ -104,6 +104,14 @@ def frame(face: dict, state):
     return p.img, lit
 
 
+def tag(face: dict, state) -> str:
+    """A short name for the picture `face` would show right now. The same
+    tag means the same picture, so the control center can skip downloading
+    and redrawing it -- and the Pi can skip encoding it."""
+    return format(hash((json.dumps(face, sort_keys=True), _tick(face, state),
+                        _data_key(face, state))) & 0xFFFFFFFF, "x")
+
+
 _set_image = None   # decided on first use: the C fast path, or pixel by pixel
 
 
@@ -123,9 +131,15 @@ def draw(canvas, face: dict, state) -> None:
         canvas.SetPixel(x, y, r, g, b)
 
 
-def png(face: dict, state) -> bytes:
-    """The face exactly as the panel would show it, 128 x 64."""
-    img = compose(clean(face, state), state).img
+def png(face: dict, state, fresh: bool = False) -> bytes:
+    """The face exactly as the panel would show it, 128 x 64.
+
+    A saved face reuses the picture the panel itself last composed -- the
+    control center asks for it every couple of seconds, and on a Pi Zero
+    composing it again each time was wasted work. `fresh` is for a face
+    being edited, which has no cached picture to reuse.
+    """
+    img = compose(clean(face, state), state).img if fresh else frame(face, state)[0]
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()

@@ -114,14 +114,23 @@ def fit(text: str, family: str, weight: str, max_w: int, max_h: int,
     return lo
 
 
-def widest_digits(text: str) -> str:
-    """`text` with every digit swapped for the widest one.
+@lru_cache(maxsize=64)
+def _widest_digit(family: str, weight: str) -> str:
+    f = font(family, weight, 40)
+    return max("0123456789", key=lambda d: f.getlength(d))
+
+
+def widest_digits(text: str, family: str = "classic", weight: str = "regular") -> str:
+    """`text` with every digit swapped for the font's widest one.
 
     Sizing a clock by its current time made it shrink and grow as the digits
     changed -- 11:11 fits bigger than 10:48. Sizing by the widest version of
-    the same shape keeps it put all day.
+    the same shape keeps it put all day. Which digit is widest depends on the
+    face: a 0 in Outfit, a 2 or a 4 in the serif and rounded ones -- assuming
+    0 everywhere let 2:47 PM run off the edge.
     """
-    return "".join("0" if ch.isdigit() else ch for ch in text)
+    widest = _widest_digit(family, weight)
+    return "".join(widest if ch.isdigit() else ch for ch in text)
 
 
 def tint(color, amount: float):

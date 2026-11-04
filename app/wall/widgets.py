@@ -147,7 +147,8 @@ def _clock_stacked(p, box, o, now, main, accent, fam, wt):
     x, y, w, h = box
     hh, mm = _hour(now, o), f"{now.minute:02d}"
     top_row, bottom_row = split_v(box, [1, 1], gap=max(2, h // 14))
-    size = min(tp.fit("00", fam, wt, w, top_row[3]), tp.fit("00", fam, wt, w, bottom_row[3]))
+    wide = tp.widest_digits("00", fam, wt)
+    size = min(tp.fit(wide, fam, wt, w, top_row[3]), tp.fit(wide, fam, wt, w, bottom_row[3]))
     p.text_box(hh, top_row, main, fam, wt, size=size)
     p.text_box(mm, bottom_row, main, fam, wt, size=size)
     if o.get("seconds"):
@@ -158,7 +159,7 @@ def _clock_digital(p, box, o, ctx, now, main, accent):
     fam = o.get("font") or "classic"
     wt = o.get("weight") or "regular"
     t = f"{_hour(now, o)}:{now.minute:02d}"
-    ref = tp.widest_digits(t)
+    ref = tp.widest_digits(t, fam, wt)
 
     x, y, w, h = box
     if h >= 40 and w < h * 1.35:
@@ -181,10 +182,18 @@ def _clock_digital(p, box, o, ctx, now, main, accent):
             side, side_w = [], 0
 
     size = tp.fit(ref, fam, wt, w - side_w, h)
-    mw, _ = tp.ink_size(t, fam, wt, size)
-    _, rh = tp.ink_size(ref, fam, wt, size)
-    if side:
-        side_size = max(7, min(16, round(rh * 0.30)))
+    while True:
+        mw, _ = tp.ink_size(t, fam, wt, size)
+        _, rh = tp.ink_size(ref, fam, wt, size)
+        if side:
+            side_size = max(7, min(16, round(rh * 0.30)))
+            side_w = max(tp.ink_size(sv, tp.LABEL_FAMILY, "bold", side_size)[0]
+                         for _, sv in side) + max(2, side_size // 4)
+        # Measured once more as actually laid out: the side column is sized
+        # off the final digits, so check the whole row really fits.
+        if mw + side_w <= w or size <= 8:
+            break
+        size -= 1
     left = round(x + (w - (mw + side_w)) / 2)
     top = round(y + (h - rh) / 2)
     p.text(t, left, top, main, size, fam, wt, anchor="lt")
@@ -352,7 +361,7 @@ def _date_stack(p, box, now, main, accent):
     fits = p.fit_size(full, rows[0], weight="bold", hi=13) >= min(rows[0][3], 9)
     p.text_box(full if fits else now.strftime("%a"), rows[0], accent, weight="bold", hi=13)
     p.text_box(str(now.day), rows[1], main, weight="regular",
-               sample=tp.widest_digits(str(now.day)).ljust(2, "0"))
+               sample=tp.widest_digits(str(now.day).rjust(2, "0")))
     if show_month:
         p.text_box(now.strftime("%B"), rows[2], accent, weight="regular", hi=12)
 

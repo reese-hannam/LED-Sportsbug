@@ -8,7 +8,7 @@ import os
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi import Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -28,11 +28,7 @@ def cfb_conferences():
     return cfb_confs
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-TTF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                   "assets", "fonts", "ttf")
-# Fonts the page itself uses, served from the repo rather than a font CDN:
-# on the setup hotspot there is no internet, and the page must still look right.
-UI_FONTS = {"InstrumentSans.ttf": "InstrumentSans[wdth,wght].ttf"}
+
 
 
 class NewBet(BaseModel):
@@ -130,6 +126,7 @@ class Settings(BaseModel):
     brightness: int | None = None
     include_finished: bool | None = None
     schedule_with_live: dict | None = None
+    recap: dict | None = None
     bets_in_rotation: bool | None = None
     nfl_seasontype: int | None = None
     nfl_year: int | None = None
@@ -165,12 +162,12 @@ def create_app(state, display, queue) -> FastAPI:
     from starlette.staticfiles import StaticFiles
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-    @app.get("/fonts/{name}")
-    def ui_font(name: str):
-        if name not in UI_FONTS:
-            raise HTTPException(404, "no such font")
-        return FileResponse(os.path.join(TTF, UI_FONTS[name]), media_type="font/ttf",
-                            headers={"Cache-Control": "max-age=604800"})
+    @app.get("/manifest.json")
+    def manifest():
+        """What "Add to Home Screen" reads: name, icons, and to open
+        full-screen like an app rather than as a browser tab."""
+        return FileResponse(os.path.join(STATIC, "manifest.json"),
+                            media_type="application/manifest+json")
 
     @app.get("/")
     def index():
@@ -886,7 +883,7 @@ def create_app(state, display, queue) -> FastAPI:
         face = wall_render.clean(p.face, state)
         if p.panel:
             display["wall_preview"] = (face, time.time() + 20)
-        return _png(wall_render.png(face, state))
+        return _png(wall_render.png(face, state, fresh=True))
 
     @app.post("/api/wall/preview/stop")
     def wall_preview_stop():
@@ -894,20 +891,26 @@ def create_app(state, display, queue) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/wall/now.png")
-    def wall_now_png():
+    def wall_now_png(request: Request):
         """What the wall is showing right now, for the control center's
-        live view. 204 when the panel isn't on the wall."""
+        live view. 204 when the panel isn't on the wall, and 304 when the
+        picture hasn't changed since the page last asked -- the page polls
+        every two seconds and a clock changes once a minute."""
         from ..wall import render as wall_render
         preview = display.get("wall_preview")
         if preview and preview[1] > time.time():
-            return _png(wall_render.png(preview[0], state))
-        key = display.get("current_screen") or ""
-        if not state.lifestyle_mode or not key.startswith("wall:"):
-            return Response(status_code=204)
-        face = state.wall_face(key[5:])
+            face = preview[0]
+        else:
+            key = display.get("current_screen") or ""
+            face = state.wall_face(key[5:]) if state.lifestyle_mode and key.startswith("wall:") else None
         if face is None:
             return Response(status_code=204)
-        return _png(wall_render.png(face, state))
+        tag = wall_render.tag(face, state)
+        if request.headers.get("if-none-match") == tag:
+            return Response(status_code=304, headers={"ETag": tag})
+        resp = _png(wall_render.png(face, state, fresh=face is (preview or (None,))[0]))
+        resp.headers["ETag"] = tag
+        return resp
 
     @app.get("/api/wall/teams")
     def wall_teams(sport: str):
@@ -938,6 +941,9 @@ def create_app(state, display, queue) -> FastAPI:
             state.schedule_with_live = {sp: bool(s.schedule_with_live.get(sp,
                                        state.schedule_with_live.get(sp, False)))
                                        for sp in SPORTS}
+        if s.recap is not None:
+            state.recap = {sp: bool(s.recap.get(sp, state.recap.get(sp, False))) for sp in SPORTS}
+            state.recap_generation += 1
         if s.schedule_look is not None:
             from ..render.schedule_bug import LOOKS
             if s.schedule_look not in LOOKS:

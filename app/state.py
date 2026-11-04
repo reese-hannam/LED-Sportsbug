@@ -26,7 +26,7 @@ from .render.schedule_bug import LOOKS as SCHEDULE_LOOKS, LOOK_LABEL as SCHEDULE
 from .render import lifestyle_clock, lifestyle_countdown, lifestyle_faces
 from .render import lifestyle_theme as theme
 from .wall import faces as wall_faces, widgets as wall_widgets
-from .sources.base import Game, PRE, sort_games
+from .sources.base import Game, FINAL, PRE, sort_games
 from .sources.replay import list_recordings
 from .sources.teams import teams as team_roster
 
@@ -66,6 +66,14 @@ class AppState:
         # games instead of sitting on an idle screen. See `rotation()`.
         self.schedule_mode = True
         self.schedule_with_live: dict = {s_: False for s_ in SPORTS}
+        # Per sport: cycle last week's finals before this week's schedule.
+        # Kept apart from the live slate (see set_recap) so a finished game
+        # from last Sunday can never be mistaken for one a bet rides on.
+        self.recap: dict = {s_: False for s_ in SPORTS}
+        self._recap_games: dict[str, list[Game]] = {}
+        # Bumped when recap is switched on, so the poller fetches right away
+        # rather than on its next quarter-hour.
+        self.recap_generation = 0
         # Which pre-game layout to draw. See render/schedule_bug.py.
         self.schedule_look = SCHEDULE_ROWS
         self.rotate_seconds = rotate_seconds
@@ -231,6 +239,7 @@ class AppState:
             "active_sports": self.active_sports,
             "schedule_mode": self.schedule_mode,
             "schedule_with_live": self.schedule_with_live,
+            "recap": self.recap,
             "schedule_look": self.schedule_look,
             "rotate_seconds": self.rotate_seconds,
             "brightness": self.brightness,
@@ -299,6 +308,9 @@ class AppState:
             self.schedule_with_live = {s_: stored_swl for s_ in SPORTS}
         elif isinstance(stored_swl, dict):
             self.schedule_with_live = {s_: bool(stored_swl.get(s_, False)) for s_ in SPORTS}
+        stored_recap = data.get("recap")
+        if isinstance(stored_recap, dict):
+            self.recap = {s_: bool(stored_recap.get(s_, False)) for s_ in SPORTS}
         look = data.get("schedule_look")
         if look in SCHEDULE_LOOKS:
             self.schedule_look = look
@@ -501,6 +513,7 @@ class AppState:
             # for a poll cycle looks like the toggle didn't work.
             for sport in dropped:
                 self._by_sport.pop(sport, None)
+                self._recap_games.pop(sport, None)
             self._delay_buffer.clear()
             if self.pinned_id and not any(
                 g.id == self.pinned_id for g in self._merged()
@@ -544,6 +557,28 @@ class AppState:
             self._delay_buffer.push(self._merged())
             self.last_poll = time.time()
             self.last_error = ""
+
+    def set_recap(self, sport: str, games: list) -> None:
+        """Last week's finals for one sport, from the poller's slow loop."""
+        with self._lock:
+            if sport in self._active_sports:
+                self._recap_games[sport] = sort_games([g for g in games if g.state == FINAL])
+
+    def recap_games(self) -> list[Game]:
+        """Last week's finals for every sport with recap on, narrowed by the
+        same favourites and college filters as the live slate."""
+        out = []
+        for sport in self.active_sports:
+            if not self.recap.get(sport):
+                continue
+            with self._lock:
+                games = list(self._recap_games.get(sport, []))
+            if self.favorites_only.get(sport):
+                games = [g for g in games if self.is_favorite_game(g)]
+            elif sport == "cfb":
+                games = self._cfb_narrow(games)
+            out.extend(games)
+        return out
 
     def set_error(self, msg: str) -> None:
         with self._lock:
@@ -698,21 +733,23 @@ class AppState:
                     out += [g for g in b if g.state == PRE]
             return out or live
 
-        # Nothing live. Show what's coming up, still sport by sport, dropping
-        # games that already finished -- yesterday's final is not a schedule.
-        # If that leaves nothing, fall back to the full slate so the panel
-        # still has something to draw.
-        if self.schedule_mode:
-            upcoming = [g for b in blocks for g in b if g.state == PRE]
-            if upcoming:
-                return upcoming
-        return everything
+        # Nothing live. Sport by sport: last week's results (if asked for),
+        # then what's coming up. Games that finished this week drop out --
+        # yesterday's final is not a schedule. If that leaves nothing, fall
+        # back to the full slate so the panel still has something to draw.
+        recap = self.recap_games()
+        out = []
+        for sport, b in zip(self.active_sports, blocks):
+            out += [g for g in recap if g.sport == sport]
+            if self.schedule_mode:
+                out += [g for g in b if g.state == PRE]
+        return out or everything
 
     def pinned(self) -> Game | None:
         pid = self.pinned_id
         if not pid:
             return None
-        return next((g for g in self.games if g.id == pid), None)
+        return next((g for g in self.games + self.recap_games() if g.id == pid), None)
 
     # -- lifestyle ------------------------------------------------------
 
@@ -995,6 +1032,22 @@ class AppState:
             })
         return out
 
+    def _game_json(self, g: Game) -> dict:
+        return {
+            "id": g.id,
+            "sport": g.sport,
+            "away": {"abbrev": g.away.abbrev, "score": g.away.score,
+                     "color": "#%02x%02x%02x" % g.away.color, "record": g.away.record},
+            "home": {"abbrev": g.home.abbrev, "score": g.home.score,
+                     "color": "#%02x%02x%02x" % g.home.color, "record": g.home.record},
+            "state": g.state,
+            "period": g.period,
+            "status_detail": g.status_detail,
+            "start_utc": g.start_utc,
+            "detail": g.detail,
+            "favorite": self.is_favorite_game(g),
+        }
+
     def snapshot(self, now_showing: str | None = None, alert_info: dict | None = None,
                  now_screen: str | None = None) -> dict:
         games = self.visible_games()
@@ -1008,6 +1061,8 @@ class AppState:
             "active_sports": self.active_sports,
             "schedule_mode": self.schedule_mode,
             "schedule_with_live": self.schedule_with_live,
+            "recap": self.recap,
+            "recap_games": [self._game_json(g) for g in self.recap_games()],
             "schedule_look": self.schedule_look,
             "schedule_looks": [{"key": k, "label": SCHEDULE_LABEL[k]} for k in SCHEDULE_LOOKS],
             "sports": list(SPORTS),
@@ -1115,21 +1170,5 @@ class AppState:
                 "live": sum(1 for g in games if g.is_live),
                 "total": len(games),
             },
-            "games": [
-                {
-                    "id": g.id,
-                    "sport": g.sport,
-                    "away": {"abbrev": g.away.abbrev, "score": g.away.score,
-                             "color": "#%02x%02x%02x" % g.away.color, "record": g.away.record},
-                    "home": {"abbrev": g.home.abbrev, "score": g.home.score,
-                             "color": "#%02x%02x%02x" % g.home.color, "record": g.home.record},
-                    "state": g.state,
-                    "period": g.period,
-                    "status_detail": g.status_detail,
-                    "start_utc": g.start_utc,
-                    "detail": g.detail,
-                    "favorite": self.is_favorite_game(g),
-                }
-                for g in games
-            ],
+            "games": [self._game_json(g) for g in games],
         }

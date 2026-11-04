@@ -29,6 +29,23 @@ def _period(status: dict) -> str:
     return {1: "1ST", 2: "2ND", 3: "3RD", 4: "4TH"}.get(p, f"OT{p - 4}")
 
 
+def _week_before(session, url, base: dict) -> list:
+    """Events from the week before the scoreboard's current one. Shared with
+    college football, which uses the same ESPN shape."""
+    r = session.get(url, params=base, timeout=12)
+    r.raise_for_status()
+    data = r.json()
+    week = (data.get("week") or {}).get("number")
+    season = data.get("season") or {}
+    if not week or week <= 1 or not season.get("year"):
+        return []
+    r = session.get(url, params={**base, "dates": season["year"],
+                                 "seasontype": season.get("type", 2), "week": week - 1},
+                    timeout=15)
+    r.raise_for_status()
+    return r.json().get("events", [])
+
+
 class NFLSource(Source):
     sport = "nfl"
     poll_interval = 12.0
@@ -50,6 +67,16 @@ class NFLSource(Source):
         r = self._session.get(SCOREBOARD, params=params, timeout=12)
         r.raise_for_status()
         return [self._parse(e) for e in r.json().get("events", [])]
+
+    def previous_week(self) -> list[Game]:
+        """Last week's games: the week before whatever ESPN calls current.
+
+        The bare scoreboard says which week and season it's showing; asking
+        for that week minus one gets last Sunday's results. Week 1 of a
+        season has no week before it in the same season type, so that's empty
+        rather than a guess at last season.
+        """
+        return [self._parse(e) for e in _week_before(self._session, SCOREBOARD, {})]
 
     def _parse(self, e: dict) -> Game:
         comp = e["competitions"][0]

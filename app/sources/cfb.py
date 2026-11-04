@@ -70,6 +70,12 @@ class CFBSource(Source):
         r.raise_for_status()
         return [self._parse(e) for e in r.json().get("events", [])]
 
+    def previous_week(self) -> list[Game]:
+        """Last Saturday's results -- see NFLSource.previous_week."""
+        from .nfl import _week_before
+        return [self._parse(e) for e in _week_before(
+            self._session, SCOREBOARD, {"groups": FBS_GROUP, "limit": 400})]
+
     def _parse(self, e: dict) -> Game:
         comp = e["competitions"][0]
         status = e.get("status", {})

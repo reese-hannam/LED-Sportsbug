@@ -22,8 +22,8 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
   `PARLAY HIT` card when the whole ticket lands.
 - **Fantasy alerts** when one of your starters scores or makes a big play,
   labelled with your team name.
-- **Upcoming games** with kickoff time and the betting spread, when nothing
-  is live.
+- **Between games**: this week's schedule with kickoff times and the spread,
+  and last week's scores (yesterday's for baseball), each one a switch.
 - **The wall**: clock faces for when it isn't game day. Start from a template
   or arrange widgets yourself: clocks in four typefaces, the date, a month
   calendar, weather and forecast, countdowns, a message, and a live score for
@@ -212,9 +212,18 @@ in `config.v2.json` and survive restarts.
 |---|---|
 | **Now** | What the panel is showing, live. Switch between **Sports** and **Wall**, skip ahead, set the brightness, and tap a game to pin it or a face to show it. |
 | **Wall** | Your faces: build and edit them, choose which take turns and for how long, the weather location, and countdowns |
-| **Sports** | Which sports are on, favourite teams, upcoming games, time per game, logos, broadcast delay, college football categories, NFL replays |
+| **Sports** | Which sports are on, favourite teams, this week's games and last week's scores, how games look, time per game, logos, broadcast delay, college football categories, NFL replays |
 | **Picks** | Bets and parlays, fantasy teams, and how each kind of alert looks |
 | **Settings** | Wi-Fi, alerts, the demo, and light or dark mode for the page |
+
+### Put it on your home screen
+
+The control center works like an app. On an iPhone, open
+**http://sportsbug.local:8080** in Safari, tap **Share → Add to Home Screen**,
+and it opens full-screen with its own icon from then on. On Android, use
+Chrome's menu → **Add to Home screen**.
+
+Sliders also have a number box beside them, for an exact value.
 
 ### The wall
 
@@ -482,7 +491,8 @@ assets/fonts/        BDF bitmap fonts, and TrueType faces in ttf/
 assets/logos/        team logos (downloaded at install; add your own in _custom/)
 LED Panel Enclosure/ 3D-printed enclosure (STL and Bambu Studio 3MF)
 deploy/              Pi installer, systemd service, panel settings, push script
-tools/               panel test, self-check, logo download, game recorder, preview
+tools/               panel test, self-check, logo download, game recorder, preview,
+                     look pictures and app icons for the control center
 ```
 
 ---
@@ -495,12 +505,11 @@ tools/               panel test, self-check, logo download, game recorder, previ
 - [RGBMatrixEmulator](https://github.com/ty-porter/RGBMatrixEmulator): the
   browser panel for running without hardware.
 - [Open-Meteo](https://open-meteo.com): weather.
-- Typefaces on the wall and in the control center: [Outfit](https://fonts.google.com/specimen/Outfit),
+- Typefaces on the wall: [Outfit](https://fonts.google.com/specimen/Outfit),
   [Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed),
-  [Nunito](https://fonts.google.com/specimen/Nunito),
-  [DM Serif Display](https://fonts.google.com/specimen/DM+Serif+Display) and
-  [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans), all under the
-  SIL Open Font License (copies in `assets/fonts/ttf`).
+  [Nunito](https://fonts.google.com/specimen/Nunito)
+  and [DM Serif Display](https://fonts.google.com/specimen/DM+Serif+Display), all
+  under the SIL Open Font License (copies in `assets/fonts/ttf`).
 
 This project isn't affiliated with or endorsed by the NFL, MLB, the NCAA,
 ESPN or any team. Team names and logos belong to their owners. The logo

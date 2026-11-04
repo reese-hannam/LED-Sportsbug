@@ -25,6 +25,9 @@ DEFAULTS = {
     "active_sports": [],
     "schedule_mode": True,
     "schedule_with_live": {"mlb": False, "nfl": False, "cfb": False},
+    # Last week's results (yesterday's, for baseball) in the rotation when
+    # nothing is live, ahead of this week's schedule. Per sport.
+    "recap": {"mlb": False, "nfl": False, "cfb": False},
     # How a not-yet-started game is drawn: "rows" or "matchup".
     "schedule_look": "rows",
     "rotate_seconds": 10.0,
