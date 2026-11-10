@@ -292,22 +292,22 @@ the hotspot back.
 
 ## Versions
 
-Version 2 (the `v2` branch) has the redesigned control center and the wall.
-Version 1 (`main`) is the original. You can switch back and forth on the Pi at
-any time, and neither version touches the other's settings: v2 keeps its own
-`config.v2.json`, which it starts from a copy of v1's `config.json` the first
-time it runs.
+`main` is version 2: the redesigned control center and the wall. The
+original version 1 lives on the `legacy` branch. You can switch between them
+on the Pi at any time, and neither touches the other's settings: version 2
+keeps its own `config.v2.json`, which it starts from a copy of version 1's
+`config.json` the first time it runs.
 
-On the Pi, to use version 2:
+On the Pi, to use version 1:
 
 ```bash
-cd ~/led-sports-bug && git fetch && git checkout v2 && git pull && sudo systemctl restart sportsbug
+cd ~/led-sports-bug && git fetch && git checkout legacy && git pull && sudo systemctl restart sportsbug
 ```
 
-To go back to version 1:
+To come back to version 2:
 
 ```bash
-cd ~/led-sports-bug && git checkout main && git pull && sudo systemctl restart sportsbug
+cd ~/led-sports-bug && git fetch && git checkout main && git pull && sudo systemctl restart sportsbug
 ```
 
 Then reload the control center on your phone.
