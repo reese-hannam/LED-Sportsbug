@@ -85,14 +85,17 @@ The print files are in [`LED Panel Enclosure/`](LED%20Panel%20Enclosure/):
 
 | File | What it is |
 |---|---|
-| `LED Panel Left.stl` | Frame for the left panel, 191 × 191 × 30 mm |
-| `LED Panel Right.stl` | Frame for the right panel, 191 × 191 × 30 mm |
-| `Back Plate.stl` | Back plate, 191 × 191 × 3 mm |
-| `LED Panel Enclosure.3mf` | All three parts set up in Bambu Studio, one per plate |
+| `LED Panel Left.stl` | Frame for the left panel, 191 × 189.5 × 30 mm |
+| `LED Panel Right.stl` | Frame for the right panel, 191 × 189.5 × 30 mm |
+| `Back Plate.stl` | Back plate, 191 × 189.5 × 3 mm |
+| `Back Plate - Cable Notch.stl` | The same back plate with a notch for the cables |
+| `Stand Foot (15 deg).stl` | A foot that stands the panel up, tilted back 15° |
+| `Stand Foot (15 deg) - 48mm slot.stl` | The same foot with a 48 mm slot |
+| `Fit Test - Front Face (1.2mm).stl` | Just the 1.2 mm front face, a quick print to check the panel fits before printing a whole frame |
 
-Each part needs a bed of at least 191 × 191 mm. They were printed on a Bambu
-Lab A1 in PLA: 0.4 mm nozzle, 0.28 mm layers, 15% infill, tree supports. With
-another slicer or printer, use the STL files.
+The frames and back plates need a bed of at least 191 × 190 mm. They print on
+a Bambu Lab A1 in PLA: 0.4 mm nozzle, 0.28 mm layers, 15% infill, tree
+supports.
 
 ---
 
@@ -489,7 +492,7 @@ app/
   web/               control center (server.py + static/index.html, app.js, app.css)
 assets/fonts/        BDF bitmap fonts, and TrueType faces in ttf/
 assets/logos/        team logos (downloaded at install; add your own in _custom/)
-LED Panel Enclosure/ 3D-printed enclosure (STL and Bambu Studio 3MF)
+LED Panel Enclosure/ 3D-printed enclosure (STL files)
 deploy/              Pi installer, systemd service, panel settings, push script
 tools/               panel test, self-check, logo download, game recorder, preview,
                      look pictures and app icons for the control center
