@@ -226,13 +226,27 @@ def match_defense(play: dict, def_team: str) -> bool:
     """Did `def_team`'s defense make a play here?
 
     A team defense has no athlete id, so this works off possession: the team
-    with the ball is the offense, so if that isn't us and the play was a
-    turnover or a defensive score, it was our defense.
+    with the ball at the snap is the offense, so if that isn't us and the play
+    was a turnover or a defensive score, it was our defense.
+
+    The offense is `offense` (the feed's start-of-play team). It used to be
+    `team`, but the core feed sets that to whoever has the ball AFTER the
+    play -- on an interception, the defense that caught it -- so every pick
+    and fumble recovery read as "our own offense" and no DST alert ever fired.
     """
     if not def_team:
         return False
-    offense = (play.get("team") or "").upper()
-    if not offense or offense == def_team.upper():
+    def_team = def_team.upper()
+    offense = (play.get("offense") or "").upper()
+    if not offense:
+        # A recording made before the start team was kept has only `team`,
+        # the side holding the ball afterwards. On a turnover that IS the
+        # defense that took it away.
+        after = (play.get("team") or "").upper()
+        if play.get("turnover"):
+            return after == def_team
+        offense = after
+    if not offense or offense == def_team:
         return False
 
     if play.get("turnover"):

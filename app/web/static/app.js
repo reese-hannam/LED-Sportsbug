@@ -1212,13 +1212,31 @@ function renderPicks(s) {
   const el = $('#tab-picks');
   const key = JSON.stringify([picksPane, selecting, [...selected], s.bets, s.parlays, s.replay_id, s.bet_styles,
     s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.fantasy,
-    s.fantasy_styles, s.fantasy_durations]);
+    s.fantasy_styles, s.fantasy_durations, s.active_sports, s.lifestyle_mode]);
   paint(el, key, () => `
     <div class="head"><h1>Picks</h1>
       ${picksPane === 'bets' ? `<button class="btn primary" data-act="bet-new">${ICON.plus}Add bet</button>`
         : `<button class="btn primary" data-act="ft-new">${ICON.plus}New team</button>`}</div>
     <div class="tabs-mini">${seg([['bets', 'Bets'], ['fantasy', 'Fantasy']], picksPane, 'data-act="picks-pane"', true)}</div>
+    ${picksNotice(s)}
     ${picksPane === 'bets' ? betsPane(s) : fantasyPane(s)}`);
+}
+
+// The two ways picks go quiet without anything looking wrong: NFL plays are
+// only followed while NFL is one of the panel's sports, and the wall (lifestyle
+// mode) skips bet and fantasy alerts. Say so where the picks are.
+function picksNotice(s) {
+  const nflPicks = (s.bets || []).some(b => b.sport === 'nfl')
+    || ((s.fantasy || {}).teams || []).some(t => t.starters > 0);
+  if (nflPicks && !(s.active_sports || []).includes('nfl')) {
+    return `<div class="alertbar">NFL is turned off, so NFL bets and fantasy players aren't being followed.
+      <span style="flex:1"></span><button class="btn small primary" data-act="nfl-on">Turn on NFL</button></div>`;
+  }
+  if (s.lifestyle_mode && ((s.bets || []).length || nflPicks)) {
+    return `<div class="alertbar">The panel is showing the wall, so bet and fantasy alerts are paused.
+      <span style="flex:1"></span><button class="btn small" data-act="mode" data-val="sports">Show sports</button></div>`;
+  }
+  return '';
 }
 
 function betRow(b, selectable) {
@@ -1234,7 +1252,10 @@ function betRow(b, selectable) {
     <button class="iconbtn" data-act="bet-del" data-id="${b.id}" aria-label="Delete">${ICON.close}</button>
   </div>`;
 }
-const titleCase = s => String(s || '').toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+// Bets saved by older versions are all capitals; newer ones keep the real
+// spelling ("CeeDee Lamb"), which is left alone.
+const titleCase = s => { s = String(s || ''); return s === s.toUpperCase()
+  ? s.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase()) : s; };
 
 function betsPane(s) {
   const bets = s.bets || [];
@@ -1323,7 +1344,12 @@ async function betSheet() {
     try {
       const r = await GET(`/api/bets/roster?sport=${B.sport}&team=${encodeURIComponent(B.team)}&full=${B.allPlayers}`);
       if (mine !== seq) return;
-      B.players = r.players || []; B.curated = !!r.curated;
+      // The full roster comes in roster order, which opens on offensive
+      // linemen. Put the positions props are actually on first.
+      const rank = pos => { const i = ['QB', 'RB', 'FB', 'WR', 'TE', 'PK', 'K'].indexOf(pos); return i < 0 ? 99 : i; };
+      B.players = (r.players || []).map((p, i) => [p, i])
+        .sort((x, y) => rank(x[0].position) - rank(y[0].position) || x[1] - y[1]).map(x => x[0]);
+      B.curated = !!r.curated;
       B.player = B.players[0] ? B.players[0].id + '|' + B.players[0].name : '';
     } catch (e) { B.players = []; }
     draw();
@@ -1437,8 +1463,14 @@ async function fantasyPlayerSheet(teamId) {
     if (P.pos === 'DEF') { P.players = [{id: 'DEF:' + P.team, name: P.team + ' D/ST'}]; P.pick = P.players[0].id + '|' + P.players[0].name; draw(); return; }
     P.players = null; draw();
     try {
-      const all = (await GET(`/api/bets/roster?sport=nfl&team=${encodeURIComponent(P.team)}&full=true`)).players || [];
-      const match = all.filter(p => CODES[P.pos].includes(p.position));
+      const q = `/api/bets/roster?sport=nfl&team=${encodeURIComponent(P.team)}`;
+      // The full roster isn't in depth order, so put the depth chart's
+      // starters first: the player someone wants is nearly always at the top.
+      const [full, top] = await Promise.all([GET(q + '&full=true'), GET(q).catch(() => ({}))]);
+      const all = full.players || [];
+      const rank = new Map(((top && top.curated && top.players) || []).map((p, i) => [p.id, i]));
+      const match = all.filter(p => CODES[P.pos].includes(p.position))
+        .sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 999) - (rank.has(b.id) ? rank.get(b.id) : 999));
       P.players = match.length ? match : all;
     } catch (e) { P.players = []; }
     P.pick = P.players[0] ? P.players[0].id + '|' + P.players[0].name : '';
@@ -1461,7 +1493,7 @@ async function fantasyPlayerSheet(teamId) {
       const [id, name] = P.pick.split('|');
       try {
         await POST('/api/fantasy/players', {team_id: teamId, athlete_id: id, name, position: P.pos, team: P.team});
-        sh.close(); toast(`${name} added`); refresh();
+        sh.close(); toast(`${name} added and starting`); refresh();
       } catch (err) { /* toasted */ }
     }
   });
@@ -1621,6 +1653,7 @@ const ACTIONS = {
     ]);
   },
   'fp-new': t => fantasyPlayerSheet(t.dataset.id),
+  'nfl-on': () => act(POST('/api/sports/nfl'), 'NFL is on'),
   'fp-del': t => act(DEL('/api/fantasy/players/' + t.dataset.id)),
   'wifi-scan': async () => {
     scanning = true; render();

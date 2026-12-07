@@ -130,7 +130,14 @@ def parse_play(raw: dict) -> dict:
         # Which team had the ball. A team DEFENSE has no athlete id to match
         # against, so fantasy defense scoring is worked out from possession
         # instead -- see match_defense() in app/fantasy_events.py.
+        #
+        # Careful: the core feed's top-level `team` is who has the ball at the
+        # END of the play -- the receiving team on a punt, the defense on an
+        # interception (checked against BUF @ CLE: both picks carry BUF, start
+        # CLE). The OFFENSE is `start.team`, kept separately for that reason.
         "team_id": _team_id_from_ref((raw.get("team") or {}).get("$ref")),
+        "start_team_id": _team_id_from_ref(
+            ((raw.get("start") or {}).get("team") or {}).get("$ref")),
         "participants": participants,
     }
 
@@ -305,7 +312,10 @@ def team_abbrev(team_id) -> str:
 
 
 def with_team_abbrev(play: dict) -> dict:
-    """Add a resolved `team` abbreviation to a normalized play."""
+    """Add resolved `team` (ball at the end) and `offense` (ball at the snap)
+    abbreviations to a normalized play. `offense` is "" for recordings made
+    before start_team_id was kept."""
     play = dict(play or {})
     play["team"] = team_abbrev(play.get("team_id"))
+    play["offense"] = team_abbrev(play.get("start_team_id"))
     return play

@@ -659,6 +659,98 @@ def check_render(quick=False):
 
 # -- alerts -----------------------------------------------------------------
 
+def _check_alert_regressions(gid, plays):
+    """Pipeline bugs found by an end-to-end pass over the recorded game."""
+    import types
+    from app import main as app_main
+    from app.bets import Bet, BetBook, OVER, UNDER
+    from app.bet_events import BetEventDetector, LEG_HIT, PROGRESS
+    from app.fantasy import FantasyBook, FantasyPlayer
+    from app.fantasy_events import FantasyEventDetector, match_defense, DEFENSE
+    from app.moments import MomentAssembler, PlayEngine
+    from app.sources.base import Game, Team, PRE, LIVE
+    from app.sources import mlb_stats
+
+    # The core feed's `team` is who has the ball AFTER the play: on both BUF
+    # interceptions here it's BUF. DST alerts keyed off it never fired.
+    abbrev = {"2": "BUF", "5": "CLE"}
+    picks = [dict(p, team=abbrev.get(p.get("team_id"), "")) for p in plays
+             if "interception" in (p.get("type") or "").lower()]
+    fb = FantasyBook()
+    team = fb.add_team("T")
+    fb.toggle_starting(fb.add_player(team.id, FantasyPlayer("DEF:BUF", "BUF D/ST", "DEF",
+                                                            "BUF")).id)
+    det = FantasyEventDetector()
+    got = [e for p in picks for e in det.detect_play(p, fb) if e.kind == DEFENSE]
+    check("fantasy/a DST alerts on its interceptions (recorded feed)",
+          len(picks) == 2 and len(got) == 2, f"{len(got)} of {len(picks)}")
+    live = {"type": "Pass Interception Return", "turnover": True, "team": "BUF",
+            "offense": "CLE"}
+    check("fantasy/a DST alerts on its interceptions (live feed)",
+          match_defense(live, "BUF") and not match_defense(live, "CLE"), "")
+
+    # A parlay already lost goes quiet: Sanders' INT busts the under on play
+    # 55, and Sherfield's fourth catch three plays later is no LEG HIT.
+    book = BetBook()
+    dead = book.add(Bet("nfl", gid, "4432762", "S", "CLE", "pass_int", "INT", UNDER, 0.0))
+    leg = book.add(Bet("nfl", gid, "3122168", "T", "BUF", "rec", "Receptions", OVER, 4.0))
+    book.add_parlay("LOST", [dead.id, leg.id])
+    engine, game, cards = PlayEngine(), types.SimpleNamespace(id=gid), []
+    engine.step(game, plays[:1], book, now=0.0)
+    for i in range(2, len(plays) + 1):
+        cards += [c for m in engine.step(game, plays[:i], book, now=float(i))[1]
+                  for c in m.cards]
+    after = cards[next((i for i, c in enumerate(cards) if c.bet.id == dead.id), 0):]
+    check("moments/a lost parlay stops celebrating its other legs",
+          [c.bet.id for c in after] == [dead.id] and after[0].progress.status == "busted",
+          f"{[(c.kind, c.bet.stat) for c in after]}")
+
+    # Box-score bets (baseball): an under passing its goal gets its red card
+    # too, not silence -- and the stats it's tracked on are actually requested.
+    bb = BetBook()
+    u = bb.add(Bet("mlb", "1", "9", "B", "CLE", "so", "Strikeouts", UNDER, 1.0))
+    from app.bets import evaluate
+    bdet = BetEventDetector()
+    bdet.detect([evaluate(u, 1, False)], bb)
+    busts = bdet.detect([evaluate(u, 2, False)], bb)
+    check("bets/a box-score under busting gets its card",
+          [(e.kind, e.progress.status) for e in busts] == [(PROGRESS, "busted")], f"{busts}")
+    import inspect
+    src = inspect.getsource(mlb_stats._batting_stats) + inspect.getsource(mlb_stats._pitching_stats)
+    read = set(re.findall(r'put\("\w+", "(\w+)"\)', src)) | {"outs", "inningsPitched"}
+    missing = read - set(mlb_stats.BOX_FIELDS.split(","))
+    check("bets/every MLB stat read is requested", not missing, f"not in BOX_FIELDS: {missing}")
+
+    # A game that goes live between scoreboard polls: its opening plays must
+    # be new, not swallowed as the silent "joined mid-game" seed.
+    state = AppState()
+    td = next(i for i, p in enumerate(plays) if "touchdown" in (p.get("type") or "").lower())
+    scorer = next(a["athlete_id"] for a in plays[td]["participants"] if a["role"] == "scorer")
+    state.bets.add(Bet("nfl", gid, scorer, "X", "BUF", "anytime_td", "Anytime TD", OVER, 1.0))
+    g = Game(gid, "nfl", Team("BUF"), Team("CLE"), state=PRE)
+    feed = types.SimpleNamespace(all_plays=lambda _gid: [dict(p) for p in plays[:td + 1]])
+    tracker = types.SimpleNamespace(box_value=lambda *a: None)
+    engine, asm, nxt = PlayEngine(), MomentAssembler(), {}
+    state.persist = lambda: None
+    real_abbrev = app_main.with_team_abbrev
+    app_main.with_team_abbrev = dict      # offline: no team-list fetch
+    try:
+        for now, st in ((0.0, PRE), (100.0, LIVE)):
+            g.state = st
+            app_main._follow_plays(state, object(), [g], engine, asm, tracker, feed, nxt,
+                                   set(), {}, now)
+    finally:
+        app_main.with_team_abbrev = real_abbrev
+    hits = [c for m in asm.release(0.0, now=1000.0) for c in m.cards
+            if getattr(c, "kind", "") in (LEG_HIT, "bet_hit")]
+    check("moments/a game met before kickoff announces its opening TD", len(hits) == 1,
+          f"{len(hits)} hit cards")
+
+    # Cards waiting out the broadcast delay for a bet deleted meanwhile.
+    state.bets.clear()
+    check("alerts/a deleted bet's delayed card is dropped",
+          app_main._still_wanted(state, [hits[0]] if hits else []) == [], "")
+
 def check_alerts():
     """The bet/fantasy alert pipeline, end to end, against a recorded game."""
     section("ALERTS")
@@ -749,6 +841,7 @@ def check_alerts():
         check("moments/joining mid-game is silent",
               PlayEngine().step(game, plays[:90], book, now=1.0)[1] == [],
               "a restart mid-game replayed the first half")
+        _check_alert_regressions(gid, plays)
 
     # A touchdown's score card leads its own play, the PAT isn't a second
     # alert, a score with no play still goes out, and the delay applies once.

@@ -404,7 +404,8 @@ def create_app(state, display, queue) -> FastAPI:
             # 32, not 16: the old cut stored "CHRISTIAN MCCAFF", which every
             # renderer then abbreviated to "C.MCCAFF". Renderers fit names to
             # the space they have; storage shouldn't pre-empt that.
-            player_name=b.player_name.upper()[:32],
+            # Stored as spelled ("CeeDee", "McCaffrey"); the panel capitalizes.
+            player_name=b.player_name.strip()[:32],
             team=b.team.upper(),
             stat=b.stat,
             stat_label=market["label"],
@@ -496,6 +497,9 @@ def create_app(state, display, queue) -> FastAPI:
         added = state.fantasy.add_player(p.team_id, FantasyPlayer(
             athlete_id=athlete_id, name=p.name[:24], position=p.position,
             team=(p.team or "").upper(),
+            # Switched on from the start: people add the players they want
+            # alerts for, and a silent bench default reads as "alerts broken".
+            starting=True,
         ))
         if added is None:
             raise HTTPException(409, "That player is already on this team.")

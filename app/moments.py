@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from .bets import evaluate, HIT, BUSTED
 from .bet_events import (PROGRESS, LEG_HIT, BET_HIT, PARLAY_HIT, STYLE_OFF,
                          DEFAULT_PAGE_SECONDS, bet_card, parlay_hit_card,
-                         sequence, add_tickets)
+                         sequence, add_tickets, ticket_dead)
 from .events import Event
 from .fantasy_events import FantasyEventDetector, FantasyEvent, TOUCHDOWN
 from .sources.nfl_playstats import deltas_with_pat, add_into, reconcile, DERIVED_STATS
@@ -237,6 +237,13 @@ class PlayEngine:
                 continue   # an under that was already gone
             p1 = now_prog[b.id]
             delta = (v1 or 0.0) - (v0 or 0.0)
+            if ticket_dead(b, book, view):
+                # A lost parlay's other legs go quiet -- see ticket_dead().
+                # Still recorded, so nothing about them fires later instead.
+                self._announced[b.id] = v1
+                if p1.status == HIT:
+                    self._hit.add(b.id)
+                continue
             if p1.status == HIT and b.id not in self._hit:
                 kind = LEG_HIT if b.parlay_id else BET_HIT
                 self._hit.add(b.id)
@@ -319,6 +326,12 @@ class PlayEngine:
             became_hit = p.status == HIT and b.id not in self._hit
             moved = p.value is not None and (last is None or p.value > last)
             if not (became_hit or moved):
+                continue
+            if ticket_dead(b, book, view):
+                if p.value is not None:
+                    self._announced[b.id] = p.value
+                if became_hit:
+                    self._hit.add(b.id)
                 continue
             if not became_hit and (b.stat in DERIVED_STATS or p.status == HIT
                                    or evaluate(b, last, False).status == BUSTED):

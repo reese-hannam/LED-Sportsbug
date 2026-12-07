@@ -20,13 +20,16 @@ TEAMS = "https://statsapi.mlb.com/api/v1/teams"
 ROSTER = "https://statsapi.mlb.com/api/v1/teams/{team_id}/roster"
 
 # Same ?fields= trick as BatterLines in mlb.py. The full boxscore is ~170KB;
-# this trims it to just what player_stats()/game_players() actually read.
+# this trims it to just what player_stats()/game_players() actually read --
+# EVERY field they read: a name missing here is silently absent from the
+# response, which is how "Pitches Thrown" props sat at "-" all game and then
+# settled as a loss (numberOfPitches was read but never requested).
 BOX_FIELDS = (
     "teams,away,home,team,abbreviation,players,person,id,fullName,"
     "position,abbreviation,stats,batting,pitching,"
     "atBats,hits,doubles,triples,homeRuns,rbi,runs,baseOnBalls,strikeOuts,"
     "stolenBases,totalBases,plateAppearances,hitByPitch,sacFlies,"
-    "earnedRuns,inningsPitched,outs,battersFaced"
+    "earnedRuns,inningsPitched,outs,battersFaced,numberOfPitches"
 )
 
 STATS_TTL = 15.0

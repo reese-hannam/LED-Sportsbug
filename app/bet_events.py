@@ -27,7 +27,7 @@ ticket, so which parlay you're looking at is never a guess.
 
 from dataclasses import dataclass, field
 
-from .bets import Bet, Parlay, Progress, HIT, LIVE, PENDING
+from .bets import Bet, Parlay, Progress, HIT, LIVE, PENDING, BUSTED
 from .sources.base import trim_oldest
 
 # Dedupe keys remembered. One per progress step per bet, so a season of
@@ -143,6 +143,21 @@ def _make(kind: str, bet: Bet, prog: Progress, key: str,
         overlay=(style == STYLE_BANNER),
         **kw,
     )
+
+
+def ticket_dead(bet: Bet, book, by_bet: dict) -> bool:
+    """Is this leg on a parlay that ANOTHER leg has already lost?
+
+    A busted leg settles the whole ticket. Without this, the dead ticket's
+    other legs kept celebrating -- a green LEG HIT, "+18" progress -- for the
+    rest of the game, which reads as the parlay still being alive. The leg
+    that does the busting still gets its own (red) card: it's the news.
+    """
+    if not bet.parlay_id:
+        return False
+    return any(b.id != bet.id and by_bet.get(b.id) is not None
+               and by_bet[b.id].status == BUSTED
+               for b in book.legs_of(bet.parlay_id))
 
 
 def bet_card(kind: str, bet: Bet, prog: Progress, key: str, book, by_bet: dict,
@@ -308,13 +323,20 @@ class BetEventDetector:
             prev_value, prev_status = previous
             if current == previous:
                 continue
+            if ticket_dead(bet, book, view):
+                continue  # the parlay is already lost -- see ticket_dead()
 
             if prog.status == HIT and prev_status != HIT:
                 kind = LEG_HIT if bet.parlay_id else BET_HIT
                 ev = bet_card(kind, bet, prog, f"hit:{bet.id}", book, view,
                               styles, durations, before=prev_value,
                               delta=(prog.value or 0) - (prev_value or 0))
-            elif prog.value is not None and prog.status in (LIVE, PENDING):
+            elif prog.value is not None and (
+                    prog.status in (LIVE, PENDING)
+                    # An under passing its goal: the red BUSTED card, as the
+                    # play-driven NFL path shows. It used to be skipped here,
+                    # so a baseball under (or a parlay leg) died silently.
+                    or (prog.status == BUSTED and prev_status != BUSTED)):
                 delta = prog.value - (prev_value or 0.0)
                 if delta <= 0:
                     continue

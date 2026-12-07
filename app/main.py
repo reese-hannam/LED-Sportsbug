@@ -202,6 +202,20 @@ def _alerts_for_mode(state: AppState, events: list) -> list:
     return [e for e in events if not isinstance(e, (BetEvent, FantasyEvent))]
 
 
+def _still_wanted(state: AppState, cards: list) -> list:
+    """Drop cards about a bet or fantasy starter removed since detection.
+
+    Detection is real-time but release waits out the broadcast delay (up to
+    five minutes), so a bet deleted -- or a player benched -- in that window
+    still had its card waiting, and it landed after the user had removed it.
+    """
+    bets = {b.id for b in state.bets.bets}
+    starters = state.fantasy.tracked()
+    return [c for c in cards
+            if not (isinstance(c, BetEvent) and c.bet.id not in bets)
+            and not (isinstance(c, FantasyEvent) and c.athlete_id not in starters)]
+
+
 def _play_tracked(state: AppState, game) -> bool:
     """Is this NFL game worth following play by play?
 
@@ -283,17 +297,26 @@ def _follow_plays(state, source, games, engine, assembler, tracker, play_feed,
             continue
         # Live games, plus one last pass over a game that has just gone final
         # so its closing plays -- and any settlement -- aren't missed.
-        if not (g.is_live or replay or (g.state == FINAL and engine.following(gid))):
+        #
+        # And games not yet started, stepped with NO plays (nothing fetched).
+        # A game the engine first meets mid-game is seeded silently, which is
+        # right after a restart -- but a game that merely went live between
+        # two scoreboard polls (12s, far longer if the scoreboard is failing)
+        # was met with its opening plays already in the feed, and those were
+        # swallowed: an opening-drive TD's LEG HIT never fired. Meeting the
+        # game before kickoff makes every play of it new.
+        pre = g.state == PRE and not replay
+        if not (g.is_live or replay or pre or (g.state == FINAL and engine.following(gid))):
             continue
         if now < next_play_poll.get(gid, 0.0):
             continue
         next_play_poll[gid] = now + (REPLAY_PLAY_POLL_SECONDS if replay
                                      else PLAY_POLL_SECONDS)
         try:
-            plays = _plays_so_far(g, play_feed, source)
-            if not plays and not engine.following(gid):
+            plays = [] if pre else _plays_so_far(g, play_feed, source)
+            if not plays and not pre and not engine.following(gid):
                 continue
-            official = None if replay else (
+            official = None if (replay or pre) else (
                 lambda pid, stat, _gid=gid: tracker.box_value("nfl", _gid, pid, stat))
             prog, moments = engine.step(
                 g, plays, state.bets, official=official, others=dict(progress_by_bet),
@@ -643,7 +666,7 @@ def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Eve
             for m in assembler.release(state.broadcast_delay, time.time()):
                 if not state.alerts_enabled:
                     continue
-                m.cards = _alerts_for_mode(state, m.cards)
+                m.cards = _alerts_for_mode(state, _still_wanted(state, m.cards))
                 queue.push_moment(m)
 
         stop.wait(0.25)
