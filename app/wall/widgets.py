@@ -66,7 +66,9 @@ def split_h(box, weights, gap=1):
 def parse_color(value, fallback=None):
     try:
         text = str(value).strip().lstrip("#")
-        if len(text) == 6:
+        # Hex digits only: int("-F", 16) is -15, and a negative channel
+        # raises in the matrix library when the face is drawn.
+        if len(text) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in text):
             return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
     except (TypeError, ValueError):
         pass
@@ -466,7 +468,8 @@ def _title(text):
 
 
 def _temp(v):
-    return f"{v}°"
+    # A reading the feed left out shows as "--°", not "None°" or a KeyError.
+    return f"{'--' if v is None else v}°"
 
 
 def _no_weather(p, box, ctx, accent):
@@ -501,7 +504,7 @@ def draw_weather(p, box, o, ctx):
     x, y, w, h = box
 
     if view == "forecast":
-        days = (wx.get("days") or [])[:max(1, min(5, w // 25))]
+        days = [d for d in wx.get("days") or [] if isinstance(d, dict)][:max(1, min(5, w // 25))]
         if not days:
             _no_weather(p, box, ctx, accent)
             return
@@ -509,7 +512,7 @@ def draw_weather(p, box, o, ctx):
         for i, (c, d) in enumerate(zip(cols, days)):
             try:
                 name = "Today" if i == 0 else datetime.date.fromisoformat(d["date"]).strftime("%a")
-            except (KeyError, ValueError):
+            except (KeyError, TypeError, ValueError):
                 name = "--"
             if p.fit_size(name, (0, 0, c[2], 9), weight="bold", hi=9) < 8:
                 name = name[:3]
@@ -521,13 +524,13 @@ def draw_weather(p, box, o, ctx):
                 n = min(rest[3], round(c[2] * 0.5))
                 icons.draw(p, d.get("kind", "cloud"), (c[0], rest[1] + (rest[3] - n) // 2, n, n),
                            mono)
-                p.text_box(f"{d['high']}°", (c[0] + n + 1, rest[1], c[2] - n - 1, rest[3]),
+                p.text_box(_temp(d.get("high")), (c[0] + n + 1, rest[1], c[2] - n - 1, rest[3]),
                            main, weight="bold", hi=min(12, rest[3]))
             else:
                 rows = split_v(c, [11, max(8, c[3] - 24), 11], gap=1)
                 p.text_box(name, rows[0], accent, weight="bold", hi=11)
                 icons.draw(p, d.get("kind", "cloud"), rows[1], mono)
-                p.text_box(f"{d['high']}° {d['low']}°", rows[2], main, weight="bold", hi=11)
+                p.text_box(f"{_temp(d.get('high'))} {_temp(d.get('low'))}", rows[2], main, weight="bold", hi=11)
         return
 
     if view == "sun":
@@ -567,7 +570,7 @@ def draw_weather(p, box, o, ctx):
     if view == "today" or o.get("conditions"):
         lines.append(_title(wx.get("condition")))
     if view == "today" and o.get("hilo", True):
-        lines.append(f"H {wx['high']}°  L {wx['low']}°")
+        lines.append(f"H {_temp(wx.get('high'))}  L {_temp(wx.get('low'))}")
     if view == "today" and o.get("sun"):
         rise, sset = _sun_times(wx)
         lines.append(f"↑{rise}  ↓{sset}")
@@ -585,22 +588,22 @@ def draw_weather(p, box, o, ctx):
             # Icon and temperature alone: centre them as ONE group. Centring
             # the number in the space left over parked it far from its icon.
             size = p.fit_size("00°", text_box, hi=max(12, round(h * 0.62)))
-            tw = tp.ink_size(_temp(wx["temp"]), tp.LABEL_FAMILY, "regular", size)[0]
+            tw = tp.ink_size(_temp(wx.get("temp")), tp.LABEL_FAMILY, "regular", size)[0]
             gap = max(2, icon_n // 8)
             left = round(x + (w - icon_n - gap - tw) / 2)
             icons.draw(p, kind, (left, icon_box[1], icon_n, icon_n), mono)
-            p.text(_temp(wx["temp"]), left + icon_n + gap, round(y + h / 2), main, size,
+            p.text(_temp(wx.get("temp")), left + icon_n + gap, round(y + h / 2), main, size,
                    anchor="lm")
             return
         icons.draw(p, kind, icon_box, mono)
-        p.text_box(_temp(wx["temp"]), rows[0], main, weight="regular",
+        p.text_box(_temp(wx.get("temp")), rows[0], main, weight="regular",
                    align="l", sample="00°", hi=max(12, round(h * 0.62)))
         for row, text in zip(rows[1:], lines):
             p.text_box(text, row, accent, hi=line_h, align="l")
     else:
         rows = split_v(box, [3, 2] + ([1] if lines and h >= 44 else []), gap=1)
         icons.draw(p, kind, rows[0], mono)
-        p.text_box(_temp(wx["temp"]), rows[1], main, sample="00°", hi=max(10, round(h * 0.4)))
+        p.text_box(_temp(wx.get("temp")), rows[1], main, sample="00°", hi=max(10, round(h * 0.4)))
         if len(rows) > 2:
             p.text_box(lines[0], rows[2], accent, hi=10)
 
@@ -765,9 +768,9 @@ def _when(g):
     """Longest first: the widget uses the first that fits its width."""
     try:
         start = datetime.datetime.fromisoformat((g.start_utc or "").replace("Z", "+00:00"))
-    except ValueError:
+        local = start.astimezone()
+    except (ValueError, OverflowError):   # OverflowError: a year-1 placeholder
         return [g.status_detail or ""]
-    local = start.astimezone()
     today = datetime.datetime.now().astimezone().date()
     clock = f"{local.strftime('%-I:%M')}{'a' if local.hour < 12 else 'p'}"
     if local.date() == today:
@@ -899,10 +902,13 @@ def draw_team(p, box, o, ctx):
         return
 
     winner = None
-    if g.state == "final" and g.away.score != g.home.score:
-        winner = "away" if g.away.score > g.home.score else "home"
+    scores = (g.away.score, g.home.score)
+    # A score the feed hasn't filled in is None, and None > 3 raises.
+    if (g.state == "final" and all(isinstance(s, (int, float)) for s in scores)
+            and scores[0] != scores[1]):
+        winner = "away" if scores[0] > scores[1] else "home"
     status = "Final" if g.state == "final" else " ".join(
-        bit for bit in (g.period, (g.detail or {}).get("clock")) if bit)
+        str(bit) for bit in (g.period, (g.detail or {}).get("clock")) if bit)
 
     if h < 26:
         # A strip: one line, scoreboard style.

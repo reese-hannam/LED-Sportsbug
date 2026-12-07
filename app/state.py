@@ -6,6 +6,7 @@ only ever mutates settings; it never touches the matrix directly.
 """
 
 import datetime
+import math
 import threading
 import time
 import uuid
@@ -39,6 +40,21 @@ def _logo_counts() -> dict:
         return {sport: logos.available(sport) for sport in SPORTS}
     except Exception:
         return {}
+
+
+def _clamped(value, default, lo, hi):
+    """`value` as a number within [lo, hi], or `default` if it isn't one.
+
+    The same ranges the settings API enforces. A config file is something a
+    person can edit, and a brightness of 900 or a rotate time of 0 from it
+    used to go straight to the panel -- the matrix library refuses an
+    out-of-range brightness at startup, which under systemd is a crash loop.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if math.isnan(value):
+        return default
+    return type(default)(max(lo, min(hi, value)))
 
 
 def _cfb_conferences() -> list:
@@ -202,6 +218,7 @@ class AppState:
         # v2: the wall. Every lifestyle screen is a face now -- see app/wall/.
         self.wall_faces: list[dict] = []
         self.wall_rotate_seconds = 15.0
+        self.setup_done = False
         # Games for team widgets whose sport isn't on the sports rotation,
         # polled separately so a Browns score can sit beside a clock without
         # turning NFL on. Written by the poller.
@@ -280,6 +297,7 @@ class AppState:
             "weather_lat": self.weather_lat,
             "weather_lon": self.weather_lon,
             "weather_resolved_name": self.weather_resolved_name,
+            "setup_done": self.setup_done,
             "message_enabled": self.message_enabled,
             "message_text": self.message_text,
             "countdowns": self.countdowns,
@@ -289,7 +307,10 @@ class AppState:
         })
 
     def apply(self, data: dict) -> None:
-        self._mode = data.get("mode", self._mode)
+        self.setup_done = bool(data.get("setup_done", self.setup_done))
+        mode = data.get("mode")
+        if mode in SPORTS:
+            self._mode = mode
         stored_active = data.get("active_sports")
         if isinstance(stored_active, list):
             picked = [str(x) for x in stored_active if str(x) in SPORTS]
@@ -314,9 +335,10 @@ class AppState:
         look = data.get("schedule_look")
         if look in SCHEDULE_LOOKS:
             self.schedule_look = look
-        self.rotate_seconds = data.get("rotate_seconds", self.rotate_seconds)
-        self.brightness = data.get("brightness", self.brightness)
-        self.include_finished = data.get("include_finished", self.include_finished)
+        self.rotate_seconds = _clamped(data.get("rotate_seconds"), float(self.rotate_seconds),
+                                       2.0, 120.0)
+        self.brightness = _clamped(data.get("brightness"), int(self.brightness), 1, 100)
+        self.include_finished = bool(data.get("include_finished", self.include_finished))
         stored_only = data.get("favorites_only")
         if isinstance(stored_only, dict):
             self.favorites_only = {s_: bool(stored_only.get(s_, False)) for s_ in SPORTS}
@@ -328,10 +350,13 @@ class AppState:
         elif stored_logos is not None:
             # An older config stored one bool for every sport.
             self.show_logos = {s_: bool(stored_logos) for s_ in SPORTS}
-        self.alerts_enabled = data.get("alerts_enabled", self.alerts_enabled)
-        self.alert_seconds = data.get("alert_seconds", self.alert_seconds)
-        self.replay_speed = data.get("replay_speed", self.replay_speed)
-        self.broadcast_delay = data.get("broadcast_delay", self.broadcast_delay)
+        self.alerts_enabled = bool(data.get("alerts_enabled", self.alerts_enabled))
+        self.alert_seconds = _clamped(data.get("alert_seconds"), float(self.alert_seconds),
+                                      2.0, 60.0)
+        self.replay_speed = _clamped(data.get("replay_speed"), float(self.replay_speed),
+                                     0.5, 60.0)
+        self.broadcast_delay = _clamped(data.get("broadcast_delay"),
+                                        float(self.broadcast_delay), 0.0, 300.0)
         self.bets.load(data)
         self.fantasy.load(data)
         self.parlay_context = bool(data.get("parlay_context", self.parlay_context))
@@ -346,8 +371,10 @@ class AppState:
             ("fantasy", F_CATEGORIES, self.fantasy_styles, self.fantasy_durations, F_DURATION),
             ("bet", B_CATEGORIES, self.bet_styles, self.bet_durations, B_DURATION),
         ):
-            stored_styles = data.get(f"{key}_styles") or {}
-            stored_durations = data.get(f"{key}_durations") or {}
+            stored_styles = data.get(f"{key}_styles")
+            stored_durations = data.get(f"{key}_durations")
+            stored_styles = stored_styles if isinstance(stored_styles, dict) else {}
+            stored_durations = stored_durations if isinstance(stored_durations, dict) else {}
             for cat in cats:
                 if stored_styles.get(cat) in ("full", "banner", "off"):
                     styles[cat] = stored_styles[cat]
@@ -356,9 +383,12 @@ class AppState:
                     durations[cat] = max(MIN_DURATION, min(MAX_DURATION, val))
                 except (TypeError, ValueError):
                     pass
-        favs = data.get("favorites") or {}
+        favs = data.get("favorites")
+        favs = favs if isinstance(favs, dict) else {}
         for sport in SPORTS:
-            self.favorites[sport] = list(favs.get(sport, []))
+            picks = favs.get(sport)
+            self.favorites[sport] = ([str(a).upper() for a in picks]
+                                     if isinstance(picks, list) else [])
         stored_filters = data.get("cfb_filters")
         if isinstance(stored_filters, list):
             # Validated on the way in as well as at the API, so a hand-edited or
@@ -429,21 +459,22 @@ class AppState:
             valid_ids = {c["id"] for c in self.countdowns}
             faces = []
             for f in stored_faces:
-                if not isinstance(f, dict) or f.get("layout") not in lifestyle_faces.LAYOUTS:
+                if not isinstance(f, dict) or not isinstance(f.get("layout"), str) \
+                        or f["layout"] not in lifestyle_faces.LAYOUTS:
                     continue
                 n = lifestyle_faces.slot_count(f["layout"])
-                slots = f.get("slots") or []
+                slots = f.get("slots") if isinstance(f.get("slots"), list) else []
                 cleaned = []
                 for i in range(n):
                     slot = slots[i] if i < len(slots) and isinstance(slots[i], dict) else {}
                     kind = slot.get("kind")
-                    if kind not in lifestyle_faces.COMPLICATIONS:
+                    if not isinstance(kind, str) or kind not in lifestyle_faces.COMPLICATIONS:
                         cleaned.append({})
                         continue
                     entry = {"kind": kind}
                     if kind == "countdown":
                         cid = slot.get("countdown_id")
-                        entry["countdown_id"] = cid if cid in valid_ids else None
+                        entry["countdown_id"] = cid if isinstance(cid, str) and cid in valid_ids else None
                     cleaned.append(entry)
                 faces.append({
                     "id": str(f.get("id") or uuid.uuid4().hex[:8]),
@@ -466,8 +497,14 @@ class AppState:
                                if f]
         else:
             # First run of v2: carry the v1 lifestyle screens across as faces,
-            # or start from the two default faces if there weren't any.
-            self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
+            # or start from the two default faces if there weren't any. A v1
+            # file too mangled to migrate still has to boot, so anything that
+            # raises here just means starting from the defaults.
+            try:
+                self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
+            except Exception as e:  # noqa: BLE001 -- a bad old config must not stop boot
+                print(f"config: v1 screens not migrated: {type(e).__name__}: {e}", flush=True)
+                self.wall_faces = wall_faces.defaults()
 
     # -- mode ---------------------------------------------------------------
 
@@ -909,7 +946,12 @@ class AppState:
     def order_wall_faces(self, ids: list) -> None:
         with self._lock:
             rank = {fid: i for i, fid in enumerate(ids)}
-            self.wall_faces.sort(key=lambda f: rank.get(f["id"], len(rank)))
+            # A new list rather than sort() in place: CPython empties a list
+            # while sorting it, so the render loop reading the faces at that
+            # instant saw NONE, decided the rotation had changed, and jumped
+            # back to the first face.
+            self.wall_faces = sorted(self.wall_faces,
+                                     key=lambda f: rank.get(f["id"], len(rank)))
         self.persist()
 
     def wall_team_sports(self) -> set:

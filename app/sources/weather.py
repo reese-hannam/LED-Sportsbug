@@ -12,6 +12,8 @@ connection to keep alive between calls, just "look up a place once" and
 
 import requests
 
+from .base import get_json
+
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -75,8 +77,7 @@ def geocode(place: str) -> dict | None:
     if not place:
         return None
     try:
-        r = requests.get(GEOCODE_URL, params={"name": place, "count": 1}, timeout=10)
-        results = r.json().get("results")
+        results = get_json(requests, GEOCODE_URL, {"name": place, "count": 1}).get("results")
         if not results:
             return None
         hit = results[0]
@@ -96,7 +97,7 @@ def fetch(lat: float, lon: float, units: str = "f") -> dict | None:
     app, never a crash.
     """
     try:
-        r = requests.get(FORECAST_URL, params={
+        data = get_json(requests, FORECAST_URL, {
             "latitude": lat,
             "longitude": lon,
             "current": "temperature_2m,weathercode,is_day",
@@ -104,8 +105,7 @@ def fetch(lat: float, lon: float, units: str = "f") -> dict | None:
             "temperature_unit": "fahrenheit" if units == "f" else "celsius",
             "timezone": "auto",
             "forecast_days": 5,
-        }, timeout=10)
-        data = r.json()
+        })
         cur = data["current"]
         day = data["daily"]
         code = int(cur["weathercode"])

@@ -16,11 +16,20 @@ Description=LED Sports Bug panel
 # raise the hotspot.
 After=network.target NetworkManager.service
 Wants=network.target NetworkManager.service
+# Never give up. systemd's default is to stop restarting after a few quick
+# failures, which on a device with no keyboard means a dark panel until
+# someone pulls the plug. Five seconds between tries already keeps a crash
+# loop from hammering the APIs, and app.boot rolls back a bad update after
+# three failed starts.
+# (It belongs in [Unit]: systemd ignores it under [Service].)
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=/home/pi/led-sports-bug
-ExecStart=/home/pi/led-sports-bug/.venv/bin/python -m app.main
+# app.boot wraps app.main: it rolls back an update that keeps failing to
+# start -- see app/updater.py.
+ExecStart=/home/pi/led-sports-bug/.venv/bin/python -m app.boot
 # Panel wiring (mapping, panel type, slowdown) lives outside the checkout so
 # it survives an app upgrade and can be changed without editing source. The
 # dash means "carry on if it's missing" -- the defaults in app/matrix.py are
@@ -36,10 +45,15 @@ User=root
 CPUAffinity=3
 
 Restart=always
+# Restart a HUNG panel too, not just a crashed one: the render loop pings
+# systemd every few seconds (app/sdnotify.py) and a silence this long means
+# it's stuck. Generous, because a Pi 3 cold start takes a while to draw.
+WatchdogSec=120
+NotifyAccess=main
 RestartSec=5
-# A crash loop shouldn't hammer the APIs; back off rather than spin.
-StartLimitIntervalSec=60
-StartLimitBurst=5
+
+# Python output straight to the journal, not stuck in a buffer when it dies.
+Environment=PYTHONUNBUFFERED=1
 
 StandardOutput=journal
 StandardError=journal

@@ -104,7 +104,7 @@ def draw_rows(canvas, game):
         # like a column. Trailing it costs nothing: the space between the name
         # and the record is dead otherwise.
         x = 22 if drawn else 8
-        name = team.abbrev[:5]
+        name = (team.abbrev or "")[:5]
         w.text(canvas, f_name, x, base_y, w.WHITE, name)
 
         rank = _rank(d, side)
@@ -176,7 +176,7 @@ def draw_matchup(canvas, game):
         # pair as a unit would pull the name off the logo's axis, and only for
         # ranked teams -- so a top-25 matchup would sit differently from an
         # unranked one for no reason the viewer can see.
-        name = team.abbrev[:5]
+        name = (team.abbrev or "")[:5]
         name_x = cx - text_width(f_name, name) // 2
         w.text(canvas, f_name, name_x, 44, w.WHITE, name)
 

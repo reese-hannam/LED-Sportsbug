@@ -343,8 +343,13 @@ class BetBook:
                 if "goal" not in raw and "target" in raw:
                     raw["goal"] = legacy_goal(raw.get("direction", OVER), raw["target"])
                 raw.pop("target", None)
+                # A goal that isn't a finite number would make every poll's
+                # evaluate()/display raise, not just this bet's -- drop it here.
+                raw["goal"] = float(raw["goal"])
+                if not math.isfinite(raw["goal"]):
+                    continue
                 self.bets.append(Bet(**raw))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, KeyError):
                 # A config written by an older/newer version shouldn't stop boot.
                 continue
         for raw in (data or {}).get("parlays", []) or []:

@@ -60,7 +60,7 @@ def _record_font(game, f_abbrev, big, small):
     the worst case: the widest record against the widest abbreviation, with a
     logo assumed present since that pushes the name furthest right.
     """
-    widest_name = max((text_width(f_abbrev, t.abbrev[:3])
+    widest_name = max((text_width(f_abbrev, (t.abbrev or "")[:3])
                        for t in (game.away, game.home)), default=0)
     widest_rec = max((text_width(big, t.record or "")
                       for t in (game.away, game.home)), default=0)
@@ -83,7 +83,7 @@ def _draw_teams(canvas, game):
         if not drawn:
             w.rect(canvas, 1, base_y - 12, 3, 14, team.color, fill=True)
         name_x = NAME_X if drawn else 8
-        name = team.abbrev[:3]
+        name = (team.abbrev or "")[:3]
         w.text(canvas, f_abbrev, name_x, base_y, w.WHITE, name)
 
         if game.state == PRE:
@@ -108,7 +108,7 @@ def _draw_teams(canvas, game):
 
 def _draw_batter(canvas, game):
     """Bottom strip: who's at the plate and how his night has gone."""
-    line = game.detail.get("batter_line", "")
+    line = str((game.detail or {}).get("batter_line") or "")
     if not line:
         return
     # No filled background. (26,26,30) is nearly black as a number, but 128x16
@@ -131,14 +131,14 @@ def draw(canvas, game):
 
     if game.state == PRE:
         w.text_center(canvas, f_small, 103, 26, w.YELLOW, _fmt_start(game.start_utc))
-        w.text_center(canvas, f_tiny, 103, 38, w.DIM, game.status_detail[:9])
+        w.text_center(canvas, f_tiny, 103, 38, w.DIM, (game.status_detail or "")[:9])
         return
 
     if game.state == FINAL:
         w.text_center(canvas, f_abbrev, 103, 30, w.YELLOW, game.period or "F")
         return
 
-    d = game.detail
+    d = game.detail or {}
     is_top = d.get("is_top", True)
     inning = game.period[1:] if game.period else ""
 

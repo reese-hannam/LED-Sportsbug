@@ -32,6 +32,11 @@ player started on several fantasy teams produces ONE event naming all of them.
 from dataclasses import dataclass, field
 
 from .fantasy import DEF_PREFIX
+from .sources.base import trim_oldest
+
+# Alert keys remembered for dedupe -- one per player per play alerted. Only
+# recent plays can come round again, so a season's worth needn't be kept.
+MAX_SEEN_KEYS = 5000
 
 # Categories -- these are the units the user assigns an alert style to.
 TOUCHDOWN = "touchdown"
@@ -286,7 +291,8 @@ def _merge_by_play(events: list[FantasyEvent]) -> list[FantasyEvent]:
 
 class FantasyEventDetector:
     def __init__(self):
-        self._seen: set[str] = set()
+        # Used as an insertion-ordered set, so the oldest can be dropped.
+        self._seen: dict[str, None] = {}
 
     def reset(self) -> None:
         self._seen.clear()
@@ -396,7 +402,8 @@ class FantasyEventDetector:
         key = f"fantasy:{play_id}:{aid}:{kind}"
         if key in self._seen:
             return None
-        self._seen.add(key)
+        self._seen[key] = None
+        trim_oldest(self._seen, MAX_SEEN_KEYS)
         return FantasyEvent(
             kind=kind,
             athlete_id=str(aid),

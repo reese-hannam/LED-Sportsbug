@@ -23,7 +23,9 @@ const SPORT_SHORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'CFB'};
 
 /* ---- talking to the panel ------------------------------------------- */
 async function call(method, url, body) {
-  const opts = {method, headers: {}};
+  // The header marks a request as coming from this page: the panel refuses
+  // changes without it, so other websites can't send it commands.
+  const opts = {method, headers: {'X-SportsBug': '1'}};
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -47,7 +49,7 @@ async function act(p, done) {
   try { r = await p; if (done) toast(done); } catch (e) { /* toasted */ }
   // Settings and mode changes answer with the whole new state -- use it,
   // rather than asking the Pi for the same thing a second time.
-  if (r && r.games && r.wall) { S = r; render(); } else await refresh();
+  if (r && r.games && r.wall) { stateSeq++; appliedSeq = stateSeq; S = r; render(); } else await refresh();
 }
 const save = (patch, done) => act(POST('/api/settings', patch), done);
 
@@ -57,7 +59,8 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add('in');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('in'), 2400);
+  // Long enough to read: a sentence about a failed join needs more than "Saved".
+  toastTimer = setTimeout(() => t.classList.remove('in'), Math.max(2400, String(msg).length * 55));
 }
 
 /* ---- icons ------------------------------------------------------------ */
@@ -403,8 +406,8 @@ function nowFaces(s) {
   if (!faces.length) return `<h2>Faces</h2><div class="group"><div class="empty"><b>No faces yet</b>Make one in Wall.</div></div>`;
   const minute = Math.floor(Date.now() / 60000);
   return `<h2>Show a face</h2><div class="strip">${faces.map(f => `
-    <button class="tile" data-act="show-face" data-id="${f.id}" aria-current="${s.now_screen === 'wall:' + f.id}">
-      <div class="bezel small"><canvas data-src="/api/wall/faces/${f.id}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
+    <button class="tile" data-act="show-face" data-id="${esc(f.id)}" aria-current="${s.now_screen === 'wall:' + f.id}">
+      <div class="bezel small"><canvas data-src="/api/wall/faces/${encodeURIComponent(f.id)}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
       <div class="nm">${esc(f.name)}${f.active ? '' : ' <span class="pill">Off</span>'}</div>
     </button>`).join('')}</div>`;
 }
@@ -481,14 +484,14 @@ function renderWall(s) {
        <span style="flex:1"></span><button class="btn small" data-act="mode" data-val="wall">Show the wall</button></div><div style="height:12px"></div>` : ''}
     <div class="faces">${w.faces.map((f, i) => `
       <div class="face ${f.active ? '' : 'off'}">
-        <button class="open" data-act="edit-face" data-id="${f.id}" aria-label="Edit ${esc(f.name)}">
-          <div class="bezel small"><canvas data-src="/api/wall/faces/${f.id}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
+        <button class="open" data-act="edit-face" data-id="${esc(f.id)}" aria-label="Edit ${esc(f.name)}">
+          <div class="bezel small"><canvas data-src="/api/wall/faces/${encodeURIComponent(f.id)}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
         </button>
         <div class="bar">
           <span class="nm">${esc(f.name)}</span>
-          <button class="iconbtn" data-act="show-face" data-id="${f.id}" aria-label="Show now">${ICON.play}</button>
-          <button class="iconbtn" data-act="face-menu" data-id="${f.id}" data-i="${i}" aria-label="More">${ICON.more}</button>
-          ${sw(f.active, `data-ch="face-active" data-id="${f.id}" aria-label="In rotation"`)}
+          <button class="iconbtn" data-act="show-face" data-id="${esc(f.id)}" aria-label="Show now">${ICON.play}</button>
+          <button class="iconbtn" data-act="face-menu" data-id="${esc(f.id)}" data-i="${i}" aria-label="More">${ICON.more}</button>
+          ${sw(f.active, `data-ch="face-active" data-id="${esc(f.id)}" aria-label="In rotation"`)}
         </div>
       </div>`).join('') || `<div class="group"><div class="empty"><b>No faces yet</b>Make one with New face.</div></div>`}</div>
     <p class="foot">Faces that are switched on take turns on the wall.</p>
@@ -496,7 +499,7 @@ function renderWall(s) {
     <h2>Rotation</h2>
     <div class="group">
       ${sliderRow('Time on each face', w.rotate_seconds, FMT.secs, 5, 120, 5, 'data-set="wall_rotate_seconds"')}
-      ${row('Favourite team scores break in<small>A score takes over for a few seconds</small>',
+      ${row('Favorite team scores break in<small>A score takes over for a few seconds</small>',
             sw(s.lifestyle_alerts, 'data-ch="set" data-key="lifestyle_alerts"'))}
     </div>
 
@@ -512,7 +515,7 @@ function renderWall(s) {
     <h2>Countdowns</h2>
     <div class="group">
       ${s.countdowns.map(c => row(`${esc(c.label || 'Countdown')}<small>${esc(c.stale ? 'Passed' : untilText(c))}</small>`,
-        `<button class="iconbtn" data-act="cd-del" data-id="${c.id}" aria-label="Delete">${ICON.trash}</button>`)).join('')}
+        `<button class="iconbtn" data-act="cd-del" data-id="${esc(c.id)}" aria-label="Delete countdown">${ICON.trash}</button>`)).join('')}
       <button class="row" data-act="cd-new"><div class="label" style="color:var(--tint);font-weight:600">Add countdown</div>${ICON.plus}</button>
     </div>`);
 }
@@ -521,7 +524,7 @@ function weatherNote(s) {
   if (!s.weather_location) return 'Weather widgets need a place.';
   if (!s.weather) return s.weather_failed ? "Couldn't reach the weather service. Retrying." : 'Getting the forecast…';
   return `${s.weather_resolved_name || s.weather_location}: ${s.weather.temp}°, ` +
-    s.weather.condition.toLowerCase().replace(/^./, c => c.toUpperCase());
+    String(s.weather.condition || '').toLowerCase().replace(/^./, c => c.toUpperCase());
 }
 
 function untilText(c) {
@@ -683,7 +686,7 @@ function edTools() {
 function edControls() {
   const box = $('#ed-controls');
   const f = ED.face;
-  const tabs = seg([['widget', 'Widget'], ['layout', 'Layout'], ['colour', 'Colours']], ED.pane, 'data-ed="pane"', true);
+  const tabs = seg([['widget', 'Widget'], ['layout', 'Layout'], ['colour', 'Colors']], ED.pane, 'data-ed="pane"', true);
   let pane = '';
   if (ED.pane === 'widget') pane = edWidgetPane();
   if (ED.pane === 'layout') pane = edLayoutPane();
@@ -730,14 +733,14 @@ function optionRow(o, value) {
   }
   if (o.type === 'color') {
     return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span></div>
-      ${swatches(value, a + ' data-ed="opt"', 'Face colour')}</div>`;
+      ${swatches(value, a + ' data-ed="opt"', 'Face color')}</div>`;
   }
   if (o.type === 'text') {
     return `<div class="row stack"><textarea class="field" maxlength="200" ${a} data-ch="opt-text"
       placeholder="What should it say?">${esc(value)}</textarea></div>`;
   }
   if (o.type === 'countdown') {
-    const opts = S.countdowns.map(c => `<option value="${c.id}" ${c.id === value ? 'selected' : ''}>${esc(c.label || 'Countdown')}</option>`).join('');
+    const opts = S.countdowns.map(c => `<option value="${esc(c.id)}" ${c.id === value ? 'selected' : ''}>${esc(c.label || 'Countdown')}</option>`).join('');
     return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span>
         <button class="btn small quiet" data-ed="cd-new">${ICON.plus}New</button></div>
       ${S.countdowns.length ? `<select class="field" ${a} data-ch="opt-select"><option value="">Choose…</option>${opts}</select>`
@@ -756,7 +759,7 @@ function swatches(value, attrs, autoLabel) {
   return `<div class="swatches">
     ${autoLabel ? `<button class="swatch auto" data-val="" aria-pressed="${!value}" title="${esc(autoLabel)}" aria-label="${esc(autoLabel)}" ${attrs}></button>` : ''}
     ${pal.map(p => `<button class="swatch" style="background:${p.hex}" data-val="${p.hex}" aria-pressed="${p.hex === value}" title="${p.name}" aria-label="${p.name}" ${attrs}></button>`).join('')}
-    <span class="swatch custom" aria-pressed="${!known}" title="Any colour"><input type="color" value="${value || '#FFFFFF'}" ${attrs.replace('data-ed=', 'data-color=')}></span>
+    <span class="swatch custom" aria-pressed="${!known}" title="Any color" aria-label="Any color"><input type="color" value="${value || '#FFFFFF'}" ${attrs.replace('data-ed=', 'data-color=')}></span>
   </div>`;
 }
 
@@ -775,9 +778,9 @@ function edLayoutPane() {
 
 function edColourPane() {
   const f = ED.face;
-  return `<h2>Main colour</h2><div class="group"><div class="row">${swatches(f.color, 'data-ed="fcolor" data-k="color"')}</div></div>
-    <h2>Second colour</h2><div class="group"><div class="row">${swatches(f.accent, 'data-ed="fcolor" data-k="accent"', 'Automatic')}</div></div>
-    <p class="foot">Used for labels, AM/PM and dates. Automatic picks a quieter version of the main colour.</p>
+  return `<h2>Main color</h2><div class="group"><div class="row">${swatches(f.color, 'data-ed="fcolor" data-k="color"')}</div></div>
+    <h2>Second color</h2><div class="group"><div class="row">${swatches(f.accent, 'data-ed="fcolor" data-k="accent"', 'Automatic')}</div></div>
+    <p class="foot">Used for labels, AM/PM and dates. Automatic picks a quieter version of the main color.</p>
     <h2>Highlight</h2><div class="group"><div class="row">${swatches(f.highlight, 'data-ed="fcolor" data-k="highlight"')}</div></div>
     <p class="foot">The seconds hand and live game status.</p>`;
 }
@@ -793,7 +796,7 @@ async function edPreview() {
   if (!ED.face) return;
   try {
     const r = await fetch('/api/wall/preview', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-SportsBug': '1'},
       body: JSON.stringify({face: ED.face, panel: ED.onPanel}),
     });
     if (!r.ok) return;
@@ -1000,7 +1003,8 @@ function pickTeam(w) {
     $('#tp-seg', sh.body).innerHTML = seg(Object.entries(SPORT_SHORT), sport, 'data-sp', true);
     const list = $('#tp-list', sh.body);
     list.innerHTML = '<div class="empty">Loading teams…</div>';
-    const teams = await teamsFor(sport);
+    let teams;
+    try { teams = await teamsFor(sport); } catch (e) { list.innerHTML = '<div class="empty">Couldn’t load the teams. Try again.</div>'; return; }
     const groups = {};
     teams.forEach(t => (groups[t.group || ''] = groups[t.group || ''] || []).push(t));
     list.innerHTML = Object.entries(groups).map(([g, ts]) => `${g ? `<div class="pos">${esc(g)}</div>` : ''}
@@ -1036,11 +1040,12 @@ function newCountdown(done) {
       if (done) done(r.countdown);
     } catch (err) { /* toasted */ }
   });
-  setTimeout(() => $('#cd-label', sh.el).focus(), 280);
+  setTimeout(() => { const f = $('#cd-label', sh.el); if (f) f.focus(); }, 280);
 }
 
 function faceMenu(id, i) {
   const f = S.wall.faces.find(x => x.id === id);
+  if (!f) return;
   const faces = S.wall.faces.map(x => x.id);
   const move = d => {
     const j = i + d;
@@ -1083,7 +1088,7 @@ function renderSports(s) {
     }).join('')}</div>
     ${s.active_sports.length > 1 ? `<p class="foot">Shown one league at a time: ${s.active_sports.map(x => SPORT_SHORT[x]).join(', then ')}.</p>` : ''}
 
-    <h2>Favourite teams</h2>
+    <h2>Favorite teams</h2>
     <div class="group">${sports.map(sp => {
       const favs = (s.all_favorites || {})[sp] || [];
       const only = (s.favorites_only || {})[sp];
@@ -1091,7 +1096,7 @@ function renderSports(s) {
         favs.length ? esc(favs.slice(0, 3).join(', ') + (favs.length > 3 ? ` +${favs.length - 3}` : '')) : 'None',
         `data-act="favs" data-sport="${sp}"`);
     }).join('')}</div>
-    <p class="foot">Favourites get scoring alerts.</p>
+    <p class="foot">Favorites get scoring alerts.</p>
 
     <h2>When nothing is live</h2>
     <div class="group">
@@ -1136,7 +1141,7 @@ function renderSports(s) {
     ${s.active_sports.includes('cfb') ? `<h2>College football games</h2>
       <div class="group"><div class="row stack"><div class="chips">${cfbCats(s).map(c =>
         `<button class="chip" data-act="cfb" data-cat="${c.key}" title="${esc(c.title || c.label)}" aria-pressed="${s.cfb_filters.includes(c.key)}">${esc(c.label)}</button>`).join('')}</div></div></div>
-      <p class="foot">${s.cfb_filters.length ? 'Your favourites always show too.' : 'Nothing picked shows every game.'}</p>` : ''}
+      <p class="foot">${s.cfb_filters.length ? 'Your favorites always show too.' : 'Nothing picked shows every game.'}</p>` : ''}
 
     ${s.active_sports.includes('nfl') ? `<h2>NFL feed</h2>
       <div class="group">
@@ -1154,15 +1159,20 @@ function cfbCats(s) {
 }
 
 async function favSheet(sport) {
-  const sh = sheet({title: `${SPORT[sport]} favourites`, body: '<div id="fv"></div>'});
+  const sh = sheet({title: `${SPORT[sport]} favorites`, body: '<div id="fv"><div class="empty">Loading teams…</div></div>'});
   let groups;
-  if (sport === 'cfb') {
-    groups = ((await GET('/api/cfb/teams')).conferences || []).map(c => [c.name, c.teams]);
-  } else {
-    const teams = await teamsFor(sport);
-    const g = {};
-    teams.forEach(t => (g[t.group] = g[t.group] || []).push(t));
-    groups = Object.entries(g);
+  try {
+    if (sport === 'cfb') {
+      groups = ((await GET('/api/cfb/teams')).conferences || []).map(c => [c.name, c.teams]);
+    } else {
+      const teams = await teamsFor(sport);
+      const g = {};
+      teams.forEach(t => (g[t.group] = g[t.group] || []).push(t));
+      groups = Object.entries(g);
+    }
+  } catch (e) {
+    $('#fv', sh.body).innerHTML = '<div class="empty">Couldn’t load the teams. Close this and try again.</div>';
+    return;
   }
   const draw = () => {
     const favs = (S.all_favorites || {})[sport] || [];
@@ -1372,7 +1382,11 @@ async function betSheet() {
     const t = e.target.closest('[data-b]');
     if (!t) return;
     const k = t.dataset.b;
-    if (k === 'sport') { B.sport = t.dataset.val; await loadCatalog(); pickGame((games()[0] || {}).id || ''); }
+    if (k === 'sport') {
+      B.sport = t.dataset.val;
+      try { await loadCatalog(); } catch (err) { B.catalog = []; }
+      pickGame((games()[0] || {}).id || '');
+    }
     if (k === 'team') { B.team = t.dataset.val; loadPlayers(); }
     if (k === 'dir') { B.dir = t.dataset.val; draw(); }
     if (k === 'add') {
@@ -1396,7 +1410,7 @@ async function betSheet() {
     if (k === 'allp') { B.allPlayers = e.target.checked; loadPlayers(); }
     if (k === 'alls') { B.allStats = e.target.checked; draw(); }
   });
-  await loadCatalog();
+  try { await loadCatalog(); } catch (e) { sh.close(); return; }   // toasted
   pickGame((games()[0] || {}).id || '');
 }
 
@@ -1410,11 +1424,12 @@ function teamNameSheet(title, current, onSave) {
     if (!name) { toast('Give it a name'); return; }
     await onSave(name); sh.close();
   });
-  setTimeout(() => $('#ft-name', sh.el).focus(), 280);
+  setTimeout(() => { const f = $('#ft-name', sh.el); if (f) f.focus(); }, 280);
 }
 
 async function fantasyPlayerSheet(teamId) {
-  const nfl = await teamsFor('nfl');
+  let nfl;
+  try { nfl = await teamsFor('nfl'); } catch (e) { return; }   // toasted
   const P = {team: nfl[0] ? nfl[0].abbrev : '', pos: 'QB', players: null, pick: ''};
   const CODES = {QB: ['QB'], RB: ['RB', 'FB'], WR: ['WR'], TE: ['TE'], K: ['PK', 'K'], DEF: []};
   const sh = sheet({title: 'Add player', right: '<button class="btn primary small" data-p="add">Add</button>', body: '<div id="fp"></div>'});
@@ -1467,13 +1482,14 @@ function renderSettings(s) {
   const net = s.network || {};
   let theme = 'auto';
   try { theme = localStorage.getItem('sportsbug.theme') || 'auto'; } catch (e) { /* private mode */ }
-  const key = JSON.stringify([net, wifiNets, scanning, s.alerts_enabled, s.alert_seconds, s.demo, s.brightness, theme]);
+  const dev = typeof deviceKey === 'function' ? deviceKey() : '';
+  const key = JSON.stringify([net, wifiNets, scanning, s.alerts_enabled, s.alert_seconds, s.demo, s.brightness, theme, dev]);
   paint(el, key, () => `
     <div class="head"><h1>Settings</h1></div>
     ${net.supported ? `<h2>Wi-Fi</h2><div class="group">
       ${row(`${esc(net.hotspot ? 'Setup hotspot is on' : net.online ? net.ssid || 'Connected' : 'Not connected')}
         <small>${esc(wifiDetail(net))}</small>`, `<button class="btn small" data-act="wifi-scan" ${scanning ? 'disabled' : ''}>${scanning ? 'Scanning…' : 'Scan'}</button>`)}
-      ${(wifiNets || []).map((n, i) => navRow(`${esc(n.ssid)}<small>${n.secured ? 'Secured' : 'Open'} · ${n.signal}%</small>`, null, `data-act="wifi-pick" data-i="${i}"`)).join('')}
+      ${(wifiNets || []).map((n, i) => navRow(`${esc(n.ssid)}<small>${n.secured ? 'Secured' : 'Open'} · ${esc(n.signal)}%</small>`, null, `data-act="wifi-pick" data-i="${i}"`)).join('')}
       ${wifiNets && !wifiNets.length ? '<div class="empty">No networks found. Try again.</div>' : ''}
       </div>
       ${(net.known || []).length ? `<h2>Saved networks</h2><div class="group">${net.known.map((n, i) =>
@@ -1484,7 +1500,7 @@ function renderSettings(s) {
 
     <h2>Alerts</h2>
     <div class="group">
-      ${row('Scoring alerts<small>Favourite teams take over the panel when they score</small>', sw(s.alerts_enabled, 'data-ch="set" data-key="alerts_enabled"'))}
+      ${row('Scoring alerts<small>Favorite teams take over the panel when they score</small>', sw(s.alerts_enabled, 'data-ch="set" data-key="alerts_enabled"'))}
       ${sliderRow('Alert length', s.alert_seconds, FMT.secs, 2, 30, 1, 'data-set="alert_seconds"')}
       <button class="row" data-act="alert-test"><div class="label">Show a test alert</div>${ICON.play}</button>
     </div>
@@ -1497,9 +1513,7 @@ function renderSettings(s) {
     <div class="group"><div class="row"><div class="label">Appearance</div>
       ${seg([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], theme, 'data-act="theme"')}</div></div>
 
-    <h2>About</h2>
-    <div class="group">${row('Version', '<span class="value">2</span>')}</div>
-    <p class="foot">To go back to version 1, see "Versions" in the README.</p>`);
+    ${typeof deviceSection === 'function' ? deviceSection() : ''}`);
 }
 
 function wifiDetail(net) {
@@ -1507,22 +1521,31 @@ function wifiDetail(net) {
   if (net.joining) return 'Joining now…';
   if (lj && !lj.ok) return "Last try didn't work: " + lj.detail;
   if (net.hotspot) return 'Pick your network below to get the panel online.';
-  if (net.online) return `${net.ip} · sportsbug.local:8080`;
+  if (net.online) return `${net.ip} · sportsbug.local`;
   return 'The setup hotspot starts if this lasts.';
 }
 
 function wifiJoin(n) {
   const sh = sheet({title: n.ssid, right: '<button class="btn primary small" data-w="join">Join</button>',
     body: `${n.secured ? `<div class="group"><div class="row"><input class="field" id="wf-pass" type="password" placeholder="Wi-Fi password" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>` : ''}
-      <p class="foot">If you're on the SPORTSBUG hotspot, your phone will disconnect while the panel switches. Rejoin your Wi-Fi and open sportsbug.local:8080.</p>`});
+      <p class="foot">If you're on the SPORTSBUG hotspot, your phone will disconnect while the panel switches. Rejoin your Wi-Fi and open sportsbug.local.</p>`});
   sh.el.addEventListener('click', async e => {
-    if (!e.target.closest('[data-w="join"]')) return;
+    const b = e.target.closest('[data-w="join"]');
+    if (!b || b.disabled) return;
+    const pass = n.secured ? $('#wf-pass', sh.el).value : '';
+    if (n.secured && (pass.length < 8 || pass.length > 63)) { toast('Wi-Fi passwords are 8 to 63 characters'); return; }
+    b.disabled = true;
     try {
-      await POST('/api/wifi/connect', {ssid: n.ssid, password: n.secured ? $('#wf-pass', sh.el).value || null : null});
+      await POST('/api/wifi/connect', {ssid: n.ssid, password: pass || null});
       sh.close(); toast('Joining ' + n.ssid);
-    } catch (err) { toast('Connection dropped while switching. That is normal.'); sh.close(); }
+    } catch (err) {
+      // A dropped connection is expected while the panel switches networks;
+      // a refusal from the panel has been toasted, so stay to fix it.
+      if (err instanceof TypeError) { toast('Lost the connection while the panel switches. That’s normal.'); sh.close(); }
+      else b.disabled = false;
+    }
   });
-  if (n.secured) setTimeout(() => $('#wf-pass', sh.el).focus(), 280);
+  if (n.secured) setTimeout(() => { const f = $('#wf-pass', sh.el); if (f) f.focus(); }, 280);
 }
 
 function applyTheme() {
@@ -1560,8 +1583,8 @@ const ACTIONS = {
     act(POST('/api/cfb/filters', {filters: [...next]}));
   },
   'new-face': () => newFace(),
-  'edit-face': t => editFace(S.wall.faces.find(f => f.id === t.dataset.id)),
-  'show-face': t => act(POST(`/api/wall/faces/${t.dataset.id}/show`), 'On the panel'),
+  'edit-face': t => { const f = S.wall.faces.find(x => x.id === t.dataset.id); if (f) editFace(f); },
+  'show-face': t => act(POST(`/api/wall/faces/${encodeURIComponent(t.dataset.id)}/show`), 'On the panel'),
   'face-menu': t => faceMenu(t.dataset.id, +t.dataset.i),
   'wx-save': async () => {
     const loc = $('#wx-loc').value.trim();
@@ -1591,6 +1614,7 @@ const ACTIONS = {
   'ft-new': () => teamNameSheet('New fantasy team', '', name => act(POST('/api/fantasy/teams', {name}), 'Team added')),
   'ft-menu': t => {
     const team = S.fantasy.teams.find(x => x.id === t.dataset.id);
+    if (!team) return;
     actionSheet(team.name, [
       {label: 'Rename', run: () => teamNameSheet('Rename team', team.name, name => act(POST(`/api/fantasy/teams/${team.id}/rename`, {name})))},
       {label: 'Delete team', danger: true, run: () => act(DEL('/api/fantasy/teams/' + team.id), 'Team deleted')},
@@ -1675,6 +1699,8 @@ document.addEventListener('keydown', e => {
    ===================================================================== */
 function render(force) {
   if (!S) return;
+  // First-time setup covers everything until it's finished -- see setup.js.
+  if (typeof setupHook === 'function' && setupHook(S)) return;
   if (force) $$('main > section').forEach(s => { s._key = null; });
   const sub = $('#brand-sub');
   if (sub) sub.textContent = S.lifestyle_mode ? 'Showing the wall' : 'Showing sports';
@@ -1682,14 +1708,26 @@ function render(force) {
 }
 
 let offline = false;
+let stateSeq = 0, appliedSeq = 0;
 async function refresh() {
+  const mine = ++stateSeq;
+  // A phone that loses the panel (it's restarting, or the phone changed
+  // networks) can sit on a request for a minute; give up well before that.
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl && setTimeout(() => ctl.abort(), 8000);
   try {
-    const r = await fetch('/api/state');
-    S = await r.json();
+    const r = await fetch('/api/state', {cache: 'no-store', signal: ctl ? ctl.signal : undefined});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    if (mine < appliedSeq) return;   // an answer that started earlier than the one on show
+    appliedSeq = mine;
+    S = data;
     if (offline) { offline = false; toast('Back online'); }
     render();
   } catch (e) {
-    if (!offline) { offline = true; toast("Can't reach the panel"); }
+    if (!offline) { offline = true; toast("Can't reach the SportsBug. Is this phone on the same Wi-Fi?"); }
+  } finally {
+    clearTimeout(timer);
   }
 }
 

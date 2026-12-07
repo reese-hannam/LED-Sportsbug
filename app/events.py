@@ -13,7 +13,7 @@ Two rules matter here:
 
 from dataclasses import dataclass, field
 
-from .sources.base import Game, Team
+from .sources.base import Game, Team, trim_oldest
 from .sources.playtext import summarize_scoring, describe_score
 
 SCORE = "score"
@@ -37,6 +37,13 @@ SCORE_PRIORITY_MINOR = 3    # field goal, extra point, a run in
 # touchdown usually arrives as 6 then 1 rather than 7.
 NFL_LABELS = {1: "EXTRA POINT", 2: "SAFETY", 3: "FIELD GOAL", 6: "TOUCHDOWN",
               7: "TOUCHDOWN", 8: "TOUCHDOWN"}
+
+# Memory ceilings for a detector that lives for months. A day's MLB slate plus
+# a CFB Saturday is ~120 games, and a game's scores are a few dozen keys; these
+# keep weeks of headroom while still bounding a season. Oldest go first --
+# games long over.
+MAX_GAMES = 1000
+MAX_KEYS = 5000
 
 
 @dataclass
@@ -68,8 +75,17 @@ class Event:
     detail: dict = field(default_factory=dict)
 
 
-def score_label(sport: str, points: int) -> str:
+def score_label(sport: str, points: int, play_text: str = "") -> str:
     if sport in ("nfl", "cfb"):
+        if points == 2 and play_text:
+            # +2 on its own is a safety OR a two-point try that reached the
+            # scoreboard a poll after its touchdown -- and the try is several
+            # times more common. ESPN folds the try into the touchdown's play
+            # text ("TWO-POINT CONVERSION ATTEMPT ... SUCCEEDS"), so the text
+            # tells them apart; without any text it stays "SAFETY" as before.
+            text = play_text.lower()
+            if "safety" not in text and ("two-point" in text or "two point" in text):
+                return "2PT CONVERSION"
         return NFL_LABELS.get(points, "SCORE")
     if points == 1:
         return "RUN"
@@ -85,7 +101,8 @@ class EventDetector:
         # ids and ESPN event ids come from unrelated numbering schemes -- they
         # don't overlap today, but nothing guarantees they won't.
         self._scores: dict[tuple[str, str], tuple[int, int]] = {}
-        self._seen_keys: set[str] = set()
+        # Used as an insertion-ordered set, so the oldest can be dropped.
+        self._seen_keys: dict[str, None] = {}
 
     def reset(self) -> None:
         """Called when the source changes -- old scores mean nothing now."""
@@ -124,7 +141,7 @@ class EventDetector:
                 key = f"{g.sport}:{g.id}:{side}:{now}"
                 if key in self._seen_keys:
                     continue
-                self._seen_keys.add(key)
+                self._seen_keys[key] = None
 
                 events.append(Event(
                     kind=SCORE,
@@ -133,7 +150,7 @@ class EventDetector:
                     team=team,
                     opponent=opponent,
                     points=delta,
-                    label=score_label(g.sport, delta),
+                    label=score_label(g.sport, delta, last_play),
                     away=g.away,
                     home=g.home,
                     period=g.period,
@@ -146,4 +163,6 @@ class EventDetector:
                     detail=dict(g.detail),
                 ))
 
+        trim_oldest(self._scores, MAX_GAMES)
+        trim_oldest(self._seen_keys, MAX_KEYS)
         return events

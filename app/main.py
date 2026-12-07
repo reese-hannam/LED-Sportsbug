@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 
-from . import config, wifi
+from . import config, sdnotify, updater, wifi
 from .alerts import AlertQueue
 from .bet_events import BetEvent, BetEventDetector
 from .bets import evaluate
@@ -393,7 +393,69 @@ def _plays_so_far(game, play_feed, source):
     return [with_team_abbrev(p) for p in play_feed.all_plays(game.id)]
 
 
+class _Throttle:
+    """Print a traceback at most once per `every` seconds, counting the rest.
+
+    The panel runs unattended for months. A failure that repeats every frame,
+    or every poll while the internet is down for a weekend, would otherwise
+    bury the journal -- and on an SD card, wear it -- under identical stacks.
+    The first one is what anyone debugging needs; the count says it went on.
+    """
+
+    def __init__(self, every: float):
+        self.every = every
+        self.last = -every
+        self.skipped = 0
+
+    def report(self, what: str) -> None:
+        now = time.monotonic()
+        if now - self.last < self.every:
+            self.skipped += 1
+            return
+        more = f" (+{self.skipped} like it since the last report)" if self.skipped else ""
+        print(f"{what}{more}", flush=True)
+        traceback.print_exc()
+        self.last, self.skipped = now, 0
+
+
+def _supervise(name: str, target, stop: threading.Event, *args) -> None:
+    """Run `target(*args)` until `stop` is set, restarting it whenever it dies.
+
+    The poller and the web server are daemon threads: an exception escaping
+    either used to end that thread silently, forever -- scores frozen, or the
+    control center gone -- while the panel kept drawing as if all was well.
+    The backoff doubles to a minute so a fault that recurs instantly can't
+    spin; a run that lasted five minutes resets it, as that was a one-off.
+    """
+    backoff = 1.0
+    while not stop.is_set():
+        started = time.monotonic()
+        try:
+            target(*args)
+            what = "stopped on its own"
+        # BaseException, not Exception: uvicorn calls sys.exit() when it can't
+        # bind its port (still held by the previous run, say), and in a thread
+        # that SystemExit would otherwise just end the server for good.
+        except BaseException:  # noqa: BLE001
+            if stop.is_set():
+                return
+            traceback.print_exc()
+            what = "crashed"
+        if stop.is_set():
+            return
+        if time.monotonic() - started > 300:
+            backoff = 1.0
+        print(f"{name}: {what}; restarting in {backoff:.0f}s", flush=True)
+        stop.wait(backoff)
+        backoff = min(backoff * 2, 60.0)
+
+
 def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Event):
+    """_poll(), restarted if anything in it ever escapes -- see _supervise."""
+    _supervise("poller", _poll, stop, state, queue, display, stop)
+
+
+def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Event):
     """Polls every ACTIVE sport into shared state, and turns plays into moments.
 
     Two clocks run here. Each sport's scoreboard is polled on that source's own
@@ -433,6 +495,8 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
     next_wall_poll: dict[str, float] = {}
     next_recap_poll: dict[str, float] = {}
     recap_generation = -1
+    # One throttle per sport: a dead NFL feed mustn't hide a new MLB failure.
+    throttles: dict[str, _Throttle] = {}
 
     while not stop.is_set():
         # Independent of the per-sport loop below and of lifestyle_mode: kept
@@ -563,7 +627,7 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
             except Exception as e:
                 # One sport's API failing must not stop the others polling.
                 state.set_error(f"{sport}: {type(e).__name__}: {e}")
-                traceback.print_exc()
+                throttles.setdefault(sport, _Throttle(600.0)).report(f"poll {sport} failed:")
             next_poll[sport] = time.time() + source.poll_interval
 
         if polling:
@@ -586,6 +650,11 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
 
 
 def serve(state: AppState, display: dict, queue: AlertQueue, port: int, stop: threading.Event):
+    """The control center, restarted if it ever dies -- see _supervise."""
+    _supervise("web server", _serve, stop, state, display, queue, port)
+
+
+def _serve(state: AppState, display: dict, queue: AlertQueue, port: int):
     import uvicorn
     from .web.server import create_app
 
@@ -593,6 +662,29 @@ def serve(state: AppState, display: dict, queue: AlertQueue, port: int, stop: th
         create_app(state, display, queue), host="0.0.0.0", port=port, log_level="warning"
     )
     uvicorn.Server(cfg).run()
+
+
+def _skip_failed(state: AppState, display: dict, queue: AlertQueue, screen, active) -> None:
+    """Move the panel off whatever just failed to draw, so the next frame
+    shows something else rather than failing the same way 30 times a second.
+
+    An alert card is dropped. If it was full-screen, the card was all that
+    was being drawn, so the rotation is left alone; otherwise the screen goes
+    too: a wall preview is closed, a pinned game unpinned (a pin would
+    otherwise hold the broken screen forever), anything else is advanced past.
+    """
+    if active is not None:
+        queue.dismiss()
+        if not getattr(active.event, "overlay", False):
+            return
+    if screen is None:
+        return
+    if screen[0] == "wall-preview":
+        display["wall_preview"] = None
+    elif state.pinned_id is not None and screen[0] == f"game:{state.pinned_id}":
+        state.pinned_id = None
+    else:
+        display["advance"] = True
 
 
 def draw_idle(canvas, state: AppState):
@@ -663,8 +755,19 @@ def main():
     threading.Thread(target=poller, args=(state, queue, display, stop), daemon=True).start()
     # Watches the Wi-Fi and raises the setup hotspot when there's nowhere to
     # connect -- see app/wifi.py. Its own thread because nmcli calls block.
-    threading.Thread(target=wifi.watch, args=(state, stop), daemon=True).start()
+    threading.Thread(target=_supervise, args=("wifi", wifi.watch, stop, state, stop),
+                     daemon=True).start()
     threading.Thread(target=serve, args=(state, display, queue, args.port, stop), daemon=True).start()
+    if hasattr(os, "geteuid") and os.geteuid() == 0 and args.port != 80:
+        # Also on the plain web port, as root on the Pi: so http://sportsbug.local
+        # works without a ":8080" nobody remembers, and so a phone joined to
+        # the setup hotspot finds the setup page when it checks for internet.
+        threading.Thread(target=serve, args=(state, display, queue, 80, stop), daemon=True).start()
+    # Updates: look now and then (never install on our own), and confirm a
+    # freshly installed version once it has stayed up -- see app/updater.py.
+    threading.Thread(target=_supervise, args=("updates", updater.auto_check_loop, stop, stop),
+                     daemon=True).start()
+    updater.confirm_later(stop)
 
     matrix = create_matrix(brightness=state.brightness)
     canvas = matrix.CreateFrameCanvas()
@@ -688,204 +791,224 @@ def main():
     print("\n".join(lines) + "\n", flush=True)
 
     index = 0
-    last_switch = time.time()
-    last_frame = time.time()
+    last_switch = time.monotonic()
+    last_frame = time.monotonic()
     last_rotation_ids: list[str] = []
-    started_at = time.time()
+    started_at = time.monotonic()
     # What to tell someone to type into a phone. The .local name works on any
     # network the panel joins, which an IP address does not -- see README.
     control_host = mdns_host()
+    # A screen that raises is skipped, not fatal -- see the except below.
+    render_errors = _Throttle(30.0)
 
     try:
         while True:
-            now = time.time()
+            # Monotonic: the Pi has no RTC, and when NTP steps the clock
+            # after boot a wall-clock jump backwards froze the rotation for
+            # as long as the jump, and turned the frame sleep below into one
+            # of hours. Only things the web layer stamps use wall time.
+            now = time.monotonic()
+            # Frames are still being drawn: tell systemd's watchdog.
+            sdnotify.alive()
+            updater.frame_drawn()
             frame_delta = now - last_frame
             last_frame = now
+            screen = active = None
 
-            if display.pop("brightness_dirty", False):
-                matrix.brightness = state.brightness
+            try:
+                if display.pop("brightness_dirty", False):
+                    matrix.brightness = state.brightness
 
-            # Resolve the alert first: while one is up the rotation clock is
-            # frozen, so the interrupted game keeps the rest of its slot instead
-            # of being silently skipped behind the alert. A bet PROGRESS toast
-            # is the exception -- it draws on top of the game rather than
-            # replacing it, so the rotation underneath keeps running normally.
-            queue.duration = state.alert_seconds
-            active = queue.current() if state.alerts_enabled else None
-            active_overlay = bool(active and getattr(active.event, "overlay", False))
-            if active and not active_overlay:
-                last_switch += frame_delta
+                # Resolve the alert first: while one is up the rotation clock is
+                # frozen, so the interrupted game keeps the rest of its slot instead
+                # of being silently skipped behind the alert. A bet PROGRESS toast
+                # is the exception -- it draws on top of the game rather than
+                # replacing it, so the rotation underneath keeps running normally.
+                queue.duration = state.alert_seconds
+                active = queue.current() if state.alerts_enabled else None
+                active_overlay = bool(active and getattr(active.event, "overlay", False))
+                if active and not active_overlay:
+                    last_switch += frame_delta
 
-            # A pin holds a game on screen -- meaningless once the panel has
-            # switched to lifestyle content, so it's ignored rather than
-            # popping a game back up over a clock nobody asked to leave.
-            pinned = state.pinned() if not state.lifestyle_mode else None
-            if pinned is not None:
-                # A pin holds the screen; restart the clock so unpinning gives a
-                # full interval rather than an instant flick to the next screen.
-                screen = ("game:" + pinned.id, "game", pinned)
-                last_switch = now
-            else:
-                # AppState owns the lifestyle rotation the same way it owns
-                # rotation() for games; build_screens adds the bet screens.
-                screens = (state.lifestyle_screens() if state.lifestyle_mode
-                           else build_screens(state))
-                keys = [s[0] for s in screens]
-                # Keep showing the same screen across polls even as games reorder
-                # or a bet page appears/disappears.
-                if keys != last_rotation_ids:
-                    current = last_rotation_ids[index % len(last_rotation_ids)] if last_rotation_ids else None
-                    index = keys.index(current) if current in keys else 0
-                    last_rotation_ids = keys
-
-                screen = None
-                if screens:
-                    goto = display.pop("goto", None)
-                    if goto in keys:
-                        index = keys.index(goto)
-                        last_switch = now
-                    held = state.screen_seconds(screens[index % len(screens)])
-                    if display.pop("advance", False) or now - last_switch >= held:
-                        index = (index + 1) % len(screens)
-                        last_switch = now
-                    screen = screens[index % len(screens)]
-
-            # A face being edited in the control center is shown on the panel
-            # while the editor is open, so it can be judged where it'll hang.
-            preview = display.get("wall_preview")
-            if preview and preview[1] > now:
-                screen = ("wall-preview", "wall", preview[0])
-            elif preview:
-                display["wall_preview"] = None
-
-            game = screen[2] if screen and screen[1] == "game" else None
-            display["current_id"] = game.id if game else None
-            display["current_screen"] = screen[0] if screen else None
-
-            if active is None:
-                display["alert"] = None
-            elif isinstance(active.event, BetEvent):
-                ev = active.event
-                display["alert"] = {
-                    "kind": ev.kind,
-                    "label": ev.label,
-                    "player": ev.bet.player_name,
-                    "stat": ev.bet.stat_label,
-                    "display": ev.progress.display,
-                    "legs_hit": ev.legs_hit,
-                    "legs_total": ev.legs_total,
-                    "parlay": ev.parlay.name if ev.parlay else None,
-                    "leg_no": ev.leg_no,
-                    "overlay": ev.overlay,
-                    "remaining": round(max(0.0, active.duration - active.elapsed), 1),
-                    "pending": queue.pending_count,
-                }
-            elif isinstance(active.event, FantasyEvent):
-                ev = active.event
-                display["alert"] = {
-                    "kind": ev.kind,
-                    "label": ev.label,
-                    "player": ev.player_name,
-                    "teams": ev.team_line,
-                    "position": ev.position,
-                    "description": ev.description,
-                    "style": ev.style,
-                    "overlay": ev.overlay,
-                    "remaining": round(max(0.0, active.duration - active.elapsed), 1),
-                    "pending": queue.pending_count,
-                }
-            else:
-                display["alert"] = {
-                    "kind": "score",
-                    "label": active.event.label,
-                    "team": active.event.team.abbrev,
-                    "scorer": active.event.scorer,
-                    "how": active.event.how,
-                    "scored": active.event.scored,
-                    "description": active.event.description,
-                    "points": active.event.points,
-                    "remaining": round(max(0.0, active.duration - active.elapsed), 1),
-                    "pending": queue.pending_count,
-                }
-
-            # Draw the normal screen first when an overlay strip needs it
-            # underneath. A full-screen card skips it -- see just below.
-            canvas.Clear()
-            # Wi-Fi trouble outranks the rotation and even an alert: with no
-            # network there are no scores to show, and the only useful thing
-            # the panel can do is say how to fix it.
-            if setup_screen.draw(canvas, state.network, now - started_at, control_host):
-                canvas = matrix.SwapOnVSync(canvas)
-                spare = FRAME_SECONDS - (time.time() - now)
-                if spare > 0:
-                    time.sleep(spare)
-                continue
-            if active is not None and not active_overlay:
-                # A full-screen card replaces the screen outright, so drawing
-                # the screen first only to clear it was pure waste -- on a Pi
-                # Zero, several milliseconds a frame for the life of every
-                # alert, and alerts now run back to back.
-                pass
-            elif screen is None:
-                draw_idle(canvas, state)
-            elif screen[1] == "game":
-                game = screen[2]
-                # A game that hasn't started gets its own layout. The live bug
-                # is built around a score, a clock and a down-and-distance
-                # strip it has none of, which is why a pre-game left the bottom
-                # fifteen pixels black.
-                if game.state == PRE:
-                    schedule_bug.draw(canvas, game, state.schedule_look)
-                elif game.state == FINAL:
-                    final_bug.draw(canvas, game)
+                # A pin holds a game on screen -- meaningless once the panel has
+                # switched to lifestyle content, so it's ignored rather than
+                # popping a game back up over a clock nobody asked to leave.
+                pinned = state.pinned() if not state.lifestyle_mode else None
+                if pinned is not None:
+                    # A pin holds the screen; restart the clock so unpinning gives a
+                    # full interval rather than an instant flick to the next screen.
+                    screen = ("game:" + pinned.id, "game", pinned)
+                    last_switch = now
                 else:
-                    RENDERERS[game.sport].draw(canvas, game)
-            elif screen[1] == "props":
-                bets_page.draw_props(canvas, screen[2])
-            elif screen[1] == "parlay":
-                bets_page.draw_parlay(canvas, screen[2][0], screen[2][1],
-                                      page=screen[2][2])
-            elif screen[1] == "clock":
-                lifestyle_clock.draw(canvas, state.clock_style, state.clock_seconds,
-                                     lifestyle_theme.Theme.of(state, "clock"),
-                                     show_date=state.clock_show_date,
-                                     analog_digital=state.clock_analog_digital)
-            elif screen[1] == "weather":
-                lifestyle_weather.draw(canvas, state.weather, state.weather_units,
-                                       lifestyle_theme.Theme.of(state, "weather"),
-                                       show_time=state.weather_show_time,
-                                       show_conditions=state.weather_show_conditions,
-                                       show_hilo=state.weather_show_hilo,
-                                       show_sun=state.weather_show_sun)
-            elif screen[1] == "message":
-                lifestyle_message.draw(canvas, state.message_text,
-                                       lifestyle_theme.Theme.of(state, "message"))
-            elif screen[1] == "countdown":
-                lifestyle_countdown.draw(canvas, screen[2],
-                                         lifestyle_theme.Theme.of(state, "countdown"))
-            elif screen[1] == "face":
-                lifestyle_faces.draw(canvas, screen[2], state)
-            elif screen[1] == "wall":
-                wall_render.draw(canvas, screen[2], state)
+                    # AppState owns the lifestyle rotation the same way it owns
+                    # rotation() for games; build_screens adds the bet screens.
+                    screens = (state.lifestyle_screens() if state.lifestyle_mode
+                               else build_screens(state))
+                    keys = [s[0] for s in screens]
+                    # Keep showing the same screen across polls even as games reorder
+                    # or a bet page appears/disappears.
+                    if keys != last_rotation_ids:
+                        current = last_rotation_ids[index % len(last_rotation_ids)] if last_rotation_ids else None
+                        index = keys.index(current) if current in keys else 0
+                        last_rotation_ids = keys
 
-            if active is not None:
-                if not active_overlay:
-                    canvas.Clear()
-                if isinstance(active.event, FantasyEvent):
-                    fantasy_alert.draw(canvas, active)
+                    screen = None
+                    if screens:
+                        goto = display.pop("goto", None)
+                        if goto in keys:
+                            index = keys.index(goto)
+                            last_switch = now
+                        held = state.screen_seconds(screens[index % len(screens)])
+                        if display.pop("advance", False) or now - last_switch >= held:
+                            index = (index + 1) % len(screens)
+                            last_switch = now
+                        screen = screens[index % len(screens)]
+
+                # A face being edited in the control center is shown on the panel
+                # while the editor is open, so it can be judged where it'll hang.
+                preview = display.get("wall_preview")
+                if preview and preview[1] > time.time():   # set by the web layer in wall time
+                    screen = ("wall-preview", "wall", preview[0])
+                elif preview:
+                    display["wall_preview"] = None
+
+                game = screen[2] if screen and screen[1] == "game" else None
+                display["current_id"] = game.id if game else None
+                display["current_screen"] = screen[0] if screen else None
+
+                if active is None:
+                    display["alert"] = None
                 elif isinstance(active.event, BetEvent):
-                    bet_alert.draw(canvas, active)
+                    ev = active.event
+                    display["alert"] = {
+                        "kind": ev.kind,
+                        "label": ev.label,
+                        "player": ev.bet.player_name,
+                        "stat": ev.bet.stat_label,
+                        "display": ev.progress.display,
+                        "legs_hit": ev.legs_hit,
+                        "legs_total": ev.legs_total,
+                        "parlay": ev.parlay.name if ev.parlay else None,
+                        "leg_no": ev.leg_no,
+                        "overlay": ev.overlay,
+                        "remaining": round(max(0.0, active.duration - active.elapsed), 1),
+                        "pending": queue.pending_count,
+                    }
+                elif isinstance(active.event, FantasyEvent):
+                    ev = active.event
+                    display["alert"] = {
+                        "kind": ev.kind,
+                        "label": ev.label,
+                        "player": ev.player_name,
+                        "teams": ev.team_line,
+                        "position": ev.position,
+                        "description": ev.description,
+                        "style": ev.style,
+                        "overlay": ev.overlay,
+                        "remaining": round(max(0.0, active.duration - active.elapsed), 1),
+                        "pending": queue.pending_count,
+                    }
                 else:
-                    alert_render.draw(canvas, active)
+                    display["alert"] = {
+                        "kind": "score",
+                        "label": active.event.label,
+                        "team": active.event.team.abbrev,
+                        "scorer": active.event.scorer,
+                        "how": active.event.how,
+                        "scored": active.event.scored,
+                        "description": active.event.description,
+                        "points": active.event.points,
+                        "remaining": round(max(0.0, active.duration - active.elapsed), 1),
+                        "pending": queue.pending_count,
+                    }
 
-            canvas = matrix.SwapOnVSync(canvas)
+                # Draw the normal screen first when an overlay strip needs it
+                # underneath. A full-screen card skips it -- see just below.
+                canvas.Clear()
+                # Wi-Fi trouble outranks the rotation and even an alert: with no
+                # network there are no scores to show, and the only useful thing
+                # the panel can do is say how to fix it.
+                if setup_screen.draw(canvas, state.network, now - started_at, control_host):
+                    canvas = matrix.SwapOnVSync(canvas)
+                    time.sleep(max(0.0, FRAME_SECONDS - (time.monotonic() - now)))
+                    continue
+                if active is not None and not active_overlay:
+                    # A full-screen card replaces the screen outright, so drawing
+                    # the screen first only to clear it was pure waste -- on a Pi
+                    # Zero, several milliseconds a frame for the life of every
+                    # alert, and alerts now run back to back.
+                    pass
+                elif screen is None:
+                    draw_idle(canvas, state)
+                elif screen[1] == "game":
+                    game = screen[2]
+                    # A game that hasn't started gets its own layout. The live bug
+                    # is built around a score, a clock and a down-and-distance
+                    # strip it has none of, which is why a pre-game left the bottom
+                    # fifteen pixels black.
+                    if game.state == PRE:
+                        schedule_bug.draw(canvas, game, state.schedule_look)
+                    elif game.state == FINAL:
+                        final_bug.draw(canvas, game)
+                    else:
+                        RENDERERS[game.sport].draw(canvas, game)
+                elif screen[1] == "props":
+                    bets_page.draw_props(canvas, screen[2])
+                elif screen[1] == "parlay":
+                    bets_page.draw_parlay(canvas, screen[2][0], screen[2][1],
+                                          page=screen[2][2])
+                elif screen[1] == "clock":
+                    lifestyle_clock.draw(canvas, state.clock_style, state.clock_seconds,
+                                         lifestyle_theme.Theme.of(state, "clock"),
+                                         show_date=state.clock_show_date,
+                                         analog_digital=state.clock_analog_digital)
+                elif screen[1] == "weather":
+                    lifestyle_weather.draw(canvas, state.weather, state.weather_units,
+                                           lifestyle_theme.Theme.of(state, "weather"),
+                                           show_time=state.weather_show_time,
+                                           show_conditions=state.weather_show_conditions,
+                                           show_hilo=state.weather_show_hilo,
+                                           show_sun=state.weather_show_sun)
+                elif screen[1] == "message":
+                    lifestyle_message.draw(canvas, state.message_text,
+                                           lifestyle_theme.Theme.of(state, "message"))
+                elif screen[1] == "countdown":
+                    lifestyle_countdown.draw(canvas, screen[2],
+                                             lifestyle_theme.Theme.of(state, "countdown"))
+                elif screen[1] == "face":
+                    lifestyle_faces.draw(canvas, screen[2], state)
+                elif screen[1] == "wall":
+                    wall_render.draw(canvas, screen[2], state)
+
+                if active is not None:
+                    if not active_overlay:
+                        canvas.Clear()
+                    if isinstance(active.event, FantasyEvent):
+                        fantasy_alert.draw(canvas, active)
+                    elif isinstance(active.event, BetEvent):
+                        bet_alert.draw(canvas, active)
+                    else:
+                        alert_render.draw(canvas, active)
+
+                canvas = matrix.SwapOnVSync(canvas)
+            except Exception:  # noqa: BLE001 -- one bad screen must not take the panel dark
+                # Odd data from a feed (or a bug) in one renderer used to kill
+                # the process, and systemd restarting it straight back into
+                # the same data is a crash loop that ends with the panel dark
+                # until someone pulls the plug. Instead: report it (throttled),
+                # leave the last good frame up, and move off what failed.
+                render_errors.report(
+                    f"render failed on {screen[0] if screen else 'no screen'}"
+                    f"{' with an alert up' if active else ''}; skipping it:")
+                _skip_failed(state, display, queue, screen, active)
 
             # Sleep the REMAINDER of the frame, not a flat interval. Sleeping
             # a full 1/30 after the work meant the real rate was
             # 1/(render + 1/30) -- fine on a laptop where render is under a
             # millisecond, but on a Pi doing 10ms of work that's 23fps, and
-            # the clock's seconds visibly stutter.
-            spare = FRAME_SECONDS - (time.time() - now)
+            # the clock's seconds visibly stutter. Also what keeps a screen
+            # that fails every frame from spinning a core.
+            spare = FRAME_SECONDS - (time.monotonic() - now)
             if spare > 0:
                 time.sleep(spare)
     except KeyboardInterrupt:

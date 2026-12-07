@@ -7,6 +7,14 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 
 ![What the panel shows](docs/panel-gallery.png)
 
+> **This is the `commercial` branch**: the edition built for units that are
+> sold or given away. It adds a first-time setup wizard, one-tap software
+> updates from this branch, automatic Wi-Fi recovery, a setup page that opens
+> by itself on the SPORTSBUG hotspot, and a self-healing service.
+>
+> - Customer instructions (print one for the box): [docs/SETUP-GUIDE.md](docs/SETUP-GUIDE.md)
+> - Builder's checklist (flash, install, burn-in, wipe, ship, release updates): [docs/BUILDING-A-UNIT.md](docs/BUILDING-A-UNIT.md)
+
 ### Watch it in action
 
 [![LED Sportsbug demo video](https://img.youtube.com/vi/D806tV21MXU/maxresdefault.jpg)](https://youtu.be/D806tV21MXU)
@@ -189,7 +197,10 @@ whole display. If the border wraps or doubles, the panel settings are wrong
 From now on it starts by itself whenever it has power. On your phone, on the
 same Wi-Fi:
 
-**http://sportsbug.local:8080**
+**http://sportsbug.local**
+
+(`:8080` works too. The service listens on both ports.) The first visit opens
+the setup wizard.
 
 Some Android phones can't open `.local` addresses. If yours can't, use the
 Pi's IP address instead. Your router's device list shows it, or run
@@ -278,21 +289,32 @@ At a new house the panel won't know the Wi-Fi. After about 45 seconds it
 starts its own hotspot and shows these instructions on the panel:
 
 1. On your phone, join the Wi-Fi network **`SPORTSBUG`** (password `scoreboard`).
-2. Open **http://10.42.0.1:8080**, go to **Settings → Scan**, pick
-   the house Wi-Fi and enter its password.
+2. The setup page opens by itself. If it doesn't, open **http://10.42.0.1**.
+   Pick the house Wi-Fi and enter its password (or use **Settings → Scan**).
 3. The panel leaves the hotspot and joins that network, so your phone
-   disconnects. That's expected. Rejoin the house Wi-Fi and open
-   `sportsbug.local:8080` again.
+   disconnects. That's expected. The panel shows **CONNECTED** with its
+   address. Rejoin the house Wi-Fi and open `sportsbug.local` again.
 
 It remembers every network it joins, so next time it connects by itself. If a
 join fails, the panel shows why (wrong password or out of range) and brings
-the hotspot back.
+the hotspot back. If the panel boots before the router (after a power cut),
+it keeps retrying the saved networks every few minutes, as long as nobody is
+using the hotspot.
+
+### Software updates
+
+**Settings → Software update** checks this repository's branch on GitHub and
+installs a new version with one tap. A version that fails its checks, or
+crashes three times on start, is replaced by the previous one automatically.
+See [docs/BUILDING-A-UNIT.md](docs/BUILDING-A-UNIT.md#releasing-an-update)
+before pushing to `commercial`: every sold unit follows it.
 
 ---
 
 ## Versions
 
-`main` is version 2: the redesigned control center and the wall. The
+`commercial` is version 2 prepared for units that are sold: see the note at
+the top. `main` is version 2: the redesigned control center and the wall. The
 original version 1 lives on the `legacy` branch. You can switch between them
 on the Pi at any time, and neither touches the other's settings: version 2
 keeps its own `config.v2.json`, which it starts from a copy of version 1's
@@ -475,7 +497,10 @@ any change.
 
 ```
 app/
+  boot.py            what the service runs: rolls back an update that won't start
   main.py            poller, render loop, startup
+  updater.py         one-tap software updates from GitHub
+  sdnotify.py        systemd watchdog pings from the render loop
   state.py           shared state and settings
   alerts.py          alert queue
   moments.py         groups one play's alerts into one ordered moment
@@ -489,11 +514,14 @@ app/
   sources/           ESPN, MLB and weather data, play-by-play parsing
   render/            everything drawn on the panel, one file per screen
   wall/              wall faces: widgets, templates, typefaces, icons
-  web/               control center (server.py + static/index.html, app.js, app.css)
+  web/               control center (server.py, device.py + static/index.html,
+                     app.js, setup.js for first-time setup, app.css)
 assets/fonts/        BDF bitmap fonts, and TrueType faces in ttf/
 assets/logos/        team logos (downloaded at install; add your own in _custom/)
 LED Panel Enclosure/ 3D-printed enclosure (STL files)
-deploy/              Pi installer, systemd service, panel settings, push script
+deploy/              Pi installer, systemd service, panel settings, push script,
+                     system-setup.sh (re-run by every update), prepare-for-shipping.sh
+docs/                customer setup guide and the builder's checklist
 tools/               panel test, self-check, logo download, game recorder, preview,
                      look pictures and app icons for the control center
 ```

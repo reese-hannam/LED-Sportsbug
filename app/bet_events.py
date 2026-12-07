@@ -28,6 +28,15 @@ ticket, so which parlay you're looking at is never a guess.
 from dataclasses import dataclass, field
 
 from .bets import Bet, Parlay, Progress, HIT, LIVE, PENDING
+from .sources.base import trim_oldest
+
+# Dedupe keys remembered. One per progress step per bet, so a season of
+# tracked props adds thousands; only the recent ones can ever repeat.
+MAX_SEEN_KEYS = 5000
+# Bets and parlays whose last reading is kept. Settled bets are swept from the
+# book after an hour but their ids stayed here forever; far more than anyone
+# has open at once.
+MAX_TRACKED = 2000
 
 PROGRESS = "bet_progress"
 LEG_HIT = "leg_hit"
@@ -266,7 +275,8 @@ class BetEventDetector:
         self._last: dict[str, tuple] = {}
         # parlay id -> status, so a parlay only celebrates once
         self._parlays: dict[str, str] = {}
-        self._seen: set[str] = set()
+        # Used as an insertion-ordered set, so the oldest can be dropped.
+        self._seen: dict[str, None] = {}
 
     def reset(self) -> None:
         self._last.clear()
@@ -317,6 +327,8 @@ class BetEventDetector:
                 events.append(ev)
 
         events.extend(self._parlay_events(book, view, styles, durations))
+        trim_oldest(self._last, MAX_TRACKED)
+        trim_oldest(self._parlays, MAX_TRACKED)
         events = [e for e in events if e.style != STYLE_OFF]
         events = sequence(events, book)
         if parlay_context:
@@ -347,5 +359,6 @@ class BetEventDetector:
     def _fresh(self, key: str) -> bool:
         if key in self._seen:
             return False
-        self._seen.add(key)
+        self._seen[key] = None
+        trim_oldest(self._seen, MAX_SEEN_KEYS)
         return True

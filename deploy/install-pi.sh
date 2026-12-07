@@ -170,7 +170,7 @@ if ! done_with apt; then
   # avahi-daemon: makes sportsbug.local resolve from a phone on any network.
   apt-get install -y --no-install-recommends \
     git build-essential python3-dev python3-venv python3-pip cython3 \
-    cmake ninja-build avahi-daemon network-manager
+    cmake ninja-build avahi-daemon network-manager iw dnsmasq-base
   mark apt
 fi
 
@@ -345,12 +345,10 @@ else
   info "wrote /etc/default/sportsbug (panel type, mapping, slowdown)"
 fi
 
-say "Installing the boot service"
-sed "s#^WorkingDirectory=.*#WorkingDirectory=$REPO_DIR#; \
-     s#^ExecStart=.*#ExecStart=$REPO_DIR/.venv/bin/python -m app.main#" \
-  "$REPO_DIR/deploy/sportsbug.service" > /etc/systemd/system/sportsbug.service
-systemctl daemon-reload
-systemctl enable sportsbug >/dev/null
+say "Installing the boot service and system settings"
+# The same script every software update re-runs, so the unit file, the
+# captive setup page, log limits and the watchdog stay in step with the code.
+bash "$REPO_DIR/deploy/system-setup.sh"
 info "enabled -- it starts itself on every power-up"
 mark service
 
@@ -379,10 +377,13 @@ $(printf '\033[1m== Done. A few steps left\033[0m')
   perfect health while the panel stays black.
 
   After that the panel runs on its own, every power-up, no login needed.
-  From your phone on the same Wi-Fi:   http://sportsbug.local:8080
+  From your phone on the same Wi-Fi:   http://sportsbug.local
 
   If it can't find a network it makes its own: join SPORTSBUG (password
-  scoreboard) and open http://10.42.0.1:8080
+  scoreboard) and the setup page opens by itself (or open http://10.42.0.1)
+
+  Selling it or giving it away? Wipe your Wi-Fi and settings first:
+    sudo bash $REPO_DIR/deploy/prepare-for-shipping.sh
 
   Useful later:
     journalctl -u sportsbug -f          what it's doing

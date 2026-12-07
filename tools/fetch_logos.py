@@ -50,6 +50,7 @@ import concurrent.futures as cf
 import io
 import os
 import sys
+import time
 
 import requests
 from PIL import Image
@@ -108,18 +109,25 @@ ALIASES = {
 SIZES = {"nfl": (16, 28), "mlb": (16, 28), "cfb": (12, 28)}
 
 
-def fcs_ids(year=2026):
+def fcs_ids(year=None):
     """Team ids for the FCS, whose teams fill out half of a September slate.
 
     The ids are already in the ref URLs, so this is one request rather than one
-    per team.
+    per team. Defaults to this year's season, falling back to last year's when
+    ESPN hasn't published the new one yet (the spring of every year) -- the
+    year used to be hard-coded, which would quietly freeze the list.
     """
-    try:
-        items = requests.get(FCS_TEAMS.format(year=year), timeout=25).json()["items"]
-    except Exception:
-        return []
-    return [m.group(1) for m in
-            (re.search(r"/teams/(\d+)", i.get("$ref", "")) for i in items) if m]
+    this_year = time.localtime().tm_year
+    for y in [year] if year else [this_year, this_year - 1]:
+        try:
+            items = requests.get(FCS_TEAMS.format(year=y), timeout=(5, 25)).json()["items"]
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            items = []
+        ids = [m.group(1) for m in
+               (re.search(r"/teams/(\d+)", (i or {}).get("$ref", "")) for i in items) if m]
+        if ids:
+            return ids
+    return []
 
 
 def sources(sport: str):

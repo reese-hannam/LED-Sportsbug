@@ -107,8 +107,14 @@ def clean_face(raw, countdown_ids=None):
         return None
     template = raw.get("template") if raw.get("template") in TEMPLATES else None
     placed = []
-    for item in raw.get("widgets") or []:
-        w = clean_widget(item, countdown_ids)
+    items = raw.get("widgets")
+    for item in items if isinstance(items, list) else []:
+        try:
+            w = clean_widget(item, countdown_ids)
+        except (TypeError, ValueError, OverflowError):
+            # Hand-edited junk -- an unhashable kind, an infinite x. Dropping
+            # the one widget is the same outcome as any other invalid one.
+            w = None
         if w is None or any(_overlaps(w, other) for other in placed):
             continue
         placed.append(w)
@@ -120,7 +126,7 @@ def clean_face(raw, countdown_ids=None):
     try:
         seconds = raw.get("seconds")
         seconds = None if seconds in (None, "") else max(3, min(600, int(seconds)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         seconds = None
     return {
         "id": str(raw.get("id") or _id())[:12],
@@ -198,18 +204,21 @@ def from_v1(data: dict) -> list:
     Each v1 screen (clock, weather, message, each countdown, each face)
     becomes one face, carrying its colours, styles and toggles across.
     """
-    colors = data.get("lifestyle_colors") or {}
-    scale = data.get("lifestyle_scale") or {}
+    def as_dict(value):
+        return value if isinstance(value, dict) else {}
+
+    colors = as_dict(data.get("lifestyle_colors"))
+    scale = as_dict(data.get("lifestyle_scale"))
     message = str(data.get("message_text") or "")
 
     def tint(screen):
-        c = colors.get(screen) or {}
+        c = as_dict(colors.get(screen))
         return _hex(c.get("main"), DEFAULT_COLOR), _hex(c.get("accent"))
 
     def size_of(screen):
         try:
             pct = int(scale.get(screen, 100))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pct = 100
         return min(("100", "80", "60", "45"), key=lambda s: abs(int(s) - pct))
 
@@ -248,19 +257,22 @@ def from_v1(data: dict) -> list:
     for cd in data.get("countdowns") or []:
         if isinstance(cd, dict) and cd.get("id"):
             faces.append({
-                "name": (cd.get("label") or "Countdown")[:28], "color": main, "accent": accent,
+                "name": str(cd.get("label") or "Countdown")[:28], "color": main, "accent": accent,
                 "widgets": [{"kind": "countdown", "x": 0, "y": 0, "w": 8, "h": 4,
                              "opts": {"countdown_id": cd["id"]}}],
             })
     for f in data.get("faces") or []:
-        if not isinstance(f, dict) or f.get("layout") not in _V1_LAYOUT:
+        if not isinstance(f, dict) or not isinstance(f.get("layout"), str) \
+                or f["layout"] not in _V1_LAYOUT:
             continue
         boxes = _V1_LAYOUT[f["layout"]]
         slots = f.get("slots") or []
         placed = []
         for i, (x, y, w, h) in enumerate(boxes):
             slot = slots[i] if i < len(slots) and isinstance(slots[i], dict) else {}
-            kind, opts = _V1_COMPLICATION.get(slot.get("kind"), (None, None))
+            ref = slot.get("kind")
+            kind, opts = (_V1_COMPLICATION.get(ref, (None, None)) if isinstance(ref, str)
+                          else (None, None))
             if kind is None:
                 continue
             opts = dict(opts)
@@ -273,7 +285,8 @@ def from_v1(data: dict) -> list:
             faces.append({"name": f.get("name") or "Face", "widgets": placed,
                           "active": bool(f.get("active", True))})
 
-    ids = {c.get("id") for c in data.get("countdowns") or [] if isinstance(c, dict)}
+    ids = {c.get("id") for c in data.get("countdowns") or []
+           if isinstance(c, dict) and isinstance(c.get("id"), str)}
     return [face for face in (clean_face(f, ids) for f in faces) if face]
 
 

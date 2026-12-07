@@ -61,6 +61,10 @@ def _timeout_pips(canvas, x, y, left):
     """Three pips: filled = timeout in hand, hollow = used. `left` None = unknown."""
     if left is None:
         return
+    try:
+        left = int(left)
+    except (TypeError, ValueError, OverflowError):
+        return   # not a count we can trust: same as unknown
     for i in range(3):
         on = i < left
         w.dot(canvas, x + i * 5, y, w.YELLOW if on else (55, 55, 55), filled=on)
@@ -74,7 +78,7 @@ def _record_font(game, f_abbrev, big, small):
     the worst case: the widest record against the widest abbreviation, with a
     logo assumed present since that pushes the name furthest right.
     """
-    widest_name = max((text_width(f_abbrev, t.abbrev[:3])
+    widest_name = max((text_width(f_abbrev, (t.abbrev or "")[:3])
                        for t in (game.away, game.home)), default=0)
     widest_rec = max((text_width(big, t.record or "")
                       for t in (game.away, game.home)), default=0)
@@ -90,8 +94,8 @@ def draw(canvas, game):
     f_record_small = font("5x7")
     f_rec = _record_font(game, f_abbrev, f_record, f_record_small)
 
-    d = game.detail
-    poss = d.get("possession", "")
+    d = game.detail or {}
+    poss = d.get("possession") or ""
     live = game.state not in (PRE, FINAL)
 
     rows = (
@@ -110,7 +114,7 @@ def draw(canvas, game):
             w.rect(canvas, 1, base_y - 11, 3, 13, team.color, fill=True)
 
         name_x = NAME_X if drawn else 8
-        name = team.abbrev[:3]
+        name = (team.abbrev or "")[:3]
         w.text(canvas, f_abbrev, name_x, base_y, w.WHITE, name)
 
         # Possession marker sits right of the abbreviation -- measured, not a
@@ -156,8 +160,10 @@ def draw(canvas, game):
     w.text_center(canvas, f_small, 103, 38, w.WHITE, d.get("clock", ""))
 
     # Bottom strip: down & distance, ball spot. Red zone tints the strip.
-    dd = d.get("down_distance", "")
-    spot = d.get("yardline", "")
+    # `or ""` and str(): a key the feed sends as null, or a bare yard number,
+    # must not be sliced as if it were text.
+    dd = str(d.get("down_distance") or "")
+    spot = str(d.get("yardline") or "")
     if dd or spot:
         # Only the RED ZONE gets a filled strip. A neutral fill was (26,26,30)
         # -- nearly black in RGB, but 128x15 of "nearly black" on an LED panel

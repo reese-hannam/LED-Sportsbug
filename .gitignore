@@ -29,3 +29,8 @@ screenshots/
 .idea/
 .vscode/
 *.swp
+
+# Device-side state written by the app and the updater.
+config.v2.json.bak
+.update-state.json
+.update-state.json.tmp

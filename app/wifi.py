@@ -41,8 +41,10 @@ import time
 HOTSPOT_NAME = "sportsbug-setup"
 HOTSPOT_SSID = "SPORTSBUG"
 HOTSPOT_PASSWORD = "scoreboard"
-# NetworkManager hands out 10.42.0.1 to itself for a shared connection.
-HOTSPOT_URL = "http://10.42.0.1:8080"
+# NetworkManager hands out 10.42.0.1 to itself for a shared connection. Port
+# 80: the service listens there too as root (see main.py), and most phones
+# open this page by themselves anyway -- see deploy/system/captive-portal.conf.
+HOTSPOT_URL = "http://10.42.0.1"
 
 # Long enough not to trip over a slow DHCP lease or a reboot with the router
 # still coming up, short enough that you aren't left staring at a dark panel.
@@ -59,6 +61,29 @@ JOIN_REPORT_SECONDS = 600
 # in particular the setup hotspot, which must never win a boot.
 KNOWN_PRIORITY = "10"
 
+# The hotspot is a dead end if the real network comes back on its own -- and
+# after a power cut it always does, but routers take a minute or two longer to
+# boot than the panel. So while the hotspot is up with a saved network to go
+# back to, it steps aside every few minutes and lets NetworkManager try. Never
+# while someone is on it, mid-setup.
+RETRY_SECONDS = 180
+RETRY_WAIT_SECONDS = 40
+# Each retry that finds nothing waits twice as long as the last, up to this.
+# A router back from a power cut is caught by the first; a network that's
+# gone for good (moved house) costs the hotspot 40 seconds in half an hour.
+RETRY_MAX_SECONDS = 1800
+# A phone that remembers SPORTSBUG rejoins it by itself and sits there. Past
+# this long with nobody using the setup page, retry even with phones joined.
+STATION_PATIENCE_SECONDS = 900
+# A phone that has touched the setup page in this long counts as "on it" even
+# if the radio's client list says otherwise.
+ACTIVITY_SECONDS = 240
+# How long the panel shows where to find it after joining a network.
+JOINED_NOTICE_SECONDS = 300
+# known() costs one nmcli call per saved profile; the watcher asks every ten
+# seconds, and the answer only changes when a join or forget runs.
+KNOWN_CACHE_SECONDS = 60
+
 _TIMEOUT = 25
 
 _joining = threading.Event()
@@ -67,6 +92,9 @@ _last_join: dict | None = None
 # The last real scan. An access point can't scan, so while the hotspot is up
 # this is what the setup page offers -- captured just before it came up.
 _remembered: list = []
+_last_activity = 0.0
+_retrying = threading.Event()
+_known_cache: tuple[float, list] = (0.0, [])
 
 
 def available() -> bool:
@@ -81,7 +109,7 @@ def _run(args, timeout=_TIMEOUT):
         return False, "nmcli not installed"
     try:
         done = subprocess.run(["nmcli"] + args, capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=timeout, check=False)
         return done.returncode == 0, (done.stdout or done.stderr).strip()
     except (subprocess.SubprocessError, OSError) as e:
         return False, f"{type(e).__name__}: {e}"
@@ -112,11 +140,45 @@ def _fields(args, count):
     return rows
 
 
+_device_name: str | None = None
+
+
 def _wifi_device() -> str:
-    for dev, typ in _fields(["-t", "-f", "DEVICE,TYPE", "device"], 2):
-        if typ == "wifi":
-            return dev
-    return "wlan0"
+    """The Wi-Fi interface's name. Asked once: it doesn't change while running,
+    and status() runs every few seconds."""
+    global _device_name
+    if _device_name is None:
+        for dev, typ in _fields(["-t", "-f", "DEVICE,TYPE", "device"], 2):
+            if typ == "wifi":
+                _device_name = dev
+                return dev
+        return "wlan0"  # not cached: nmcli may simply not be up yet
+    return _device_name
+
+
+def touch() -> None:
+    """Someone is using the setup page: keep the hotspot up for them."""
+    global _last_activity
+    _last_activity = time.time()
+
+
+def _hotspot_clients(dev: str) -> int:
+    """Phones joined to the hotspot right now. `iw` asks the radio itself;
+    the neighbour table is the fallback where it isn't installed."""
+    if shutil.which("iw"):
+        try:
+            out = subprocess.run(["iw", "dev", dev, "station", "dump"], capture_output=True,
+                                 text=True, timeout=10, check=False).stdout
+            return sum(1 for line in out.splitlines() if line.startswith("Station "))
+        except (subprocess.SubprocessError, OSError):
+            pass
+    try:
+        out = subprocess.run(["ip", "neigh", "show", "dev", dev], capture_output=True,
+                             text=True, timeout=10, check=False).stdout
+        return sum(1 for line in out.splitlines()
+                   if line.startswith("10.42.") and "FAILED" not in line)
+    except (subprocess.SubprocessError, OSError):
+        return 0
 
 
 def last_join() -> dict | None:
@@ -145,36 +207,48 @@ def status() -> dict:
         return {"supported": False, "online": False, "hotspot": False,
                 "ssid": None, "ip": None, "joining": False, "last_join": None}
 
+    dev = _wifi_device()
     hotspot = False
     ssid = None
-    for name, typ, _dev in _fields(["-t", "-f", "NAME,TYPE,DEVICE", "connection", "show",
-                                    "--active"], 3):
+    for name, typ, on_dev, conn_state in _fields(
+            ["-t", "-f", "NAME,TYPE,DEVICE,STATE", "connection", "show", "--active"], 4):
         if name == HOTSPOT_NAME:
             hotspot = True
-        elif typ == "802-11-wireless":
+        elif typ == "802-11-wireless" and on_dev == dev and conn_state == "activated":
             # The profile's name isn't the network's: Imager's are called
             # "netplan-wlan0-<network>", and that's not what anyone should see.
+            # Only an ACTIVATED one counts: "activating" is a join in progress
+            # that may yet fail.
             ssid = _ssid_of(name)
 
+    # Ask the Wi-Fi device itself, never "any device": the first address on
+    # the box can be the loopback or a cable, and the panel would then claim
+    # to be online -- or tell someone to open 127.0.0.1.
+    connected = False
     ip = None
-    for dev, _typ, state, addr in _fields(
-            ["-t", "-f", "DEVICE,TYPE,STATE,IP4-ADDRESS", "device", "status"], 4) or []:
-        if dev.startswith("wl") and state == "connected" and addr:
-            ip = addr.split("/")[0]
-    if ip is None:
-        # IP4-ADDRESS isn't offered by every nmcli build; ask the device directly.
-        for line in _fields(["-t", "-f", "IP4.ADDRESS", "device", "show"], 2):
-            if line[1]:
-                ip = line[1].split("/")[0]
-                break
+    for key, value in _fields(["-t", "-f", "GENERAL.STATE,IP4.ADDRESS", "device", "show", dev], 2):
+        if key == "GENERAL.STATE":
+            connected = value.strip().startswith("100")
+        elif key.startswith("IP4.ADDRESS") and value and ip is None:
+            ip = value.split("/")[0]
 
     return {"supported": True,
-            "online": bool(ssid and ip) and not hotspot,
+            "online": bool(connected and ssid and ip) and not hotspot,
             "hotspot": hotspot,
             "ssid": ssid,
             "ip": ip,
-            "joining": _joining.is_set(),
-            "last_join": last_join()}
+            "joining": _joining.is_set() or _retrying.is_set(),
+            "last_join": last_join(),
+            "just_joined": _just_joined()}
+
+
+def _just_joined() -> dict | None:
+    """Right after a join from the setup page, the phone that did it has to
+    find the panel again on the new network. The panel shows the way."""
+    j = _last_join
+    if j and j.get("ok") and time.time() - j["at"] < JOINED_NOTICE_SECONDS:
+        return {"ssid": j["ssid"], "at": j["at"]}
+    return None
 
 
 def _list_networks(rescan: bool) -> list[dict]:
@@ -229,14 +303,24 @@ def _ssid_of(profile: str) -> str:
     return got.strip() if ok and got.strip() else profile
 
 
-def known() -> list[str]:
+def known(fresh: bool = False) -> list[str]:
     """Networks already saved, by network name, so the UI can show what it will rejoin."""
+    global _known_cache
+    at, cached = _known_cache
+    if not fresh and time.time() - at < KNOWN_CACHE_SECONDS:
+        return list(cached)
     out = []
     for name in _saved_profiles():
         ssid = _ssid_of(name)
         if ssid not in out:
             out.append(ssid)
-    return out
+    _known_cache = (time.time(), out)
+    return list(out)
+
+
+def _forget_known_cache() -> None:
+    global _known_cache
+    _known_cache = (0.0, [])
 
 
 def _profiles_for(ssid: str) -> list[str]:
@@ -281,6 +365,7 @@ def connect(ssid: str, password: str | None = None) -> tuple[bool, str]:
             ok, detail = _connect(ssid, password)
         finally:
             _joining.clear()
+            _forget_known_cache()
         _record(ssid, ok, detail)
         return ok, detail
 
@@ -339,6 +424,7 @@ def forget(ssid: str) -> bool:
     names = _profiles_for(ssid) or [ssid]
     # Every one is tried, even after a failure -- all() alone would stop early.
     results = [_run(["connection", "delete", "id", name])[0] for name in names]
+    _forget_known_cache()
     return all(results)
 
 
@@ -369,6 +455,41 @@ def stop_hotspot() -> bool:
     return _run(["connection", "down", HOTSPOT_NAME])[0]
 
 
+_retry_delay = RETRY_SECONDS
+
+
+def _should_retry(hotspot_since: float) -> bool:
+    now = time.time()
+    if now - hotspot_since < _retry_delay or now - _last_activity < ACTIVITY_SECONDS:
+        return False
+    if not known():
+        return False  # nothing to go back to; the hotspot is the only way forward
+    if now - hotspot_since >= STATION_PATIENCE_SECONDS:
+        return True
+    return _hotspot_clients(_wifi_device()) == 0
+
+
+def _retry_known(state) -> None:
+    """Drop the hotspot and give the saved networks a chance. If none of them
+    comes up, the hotspot goes straight back."""
+    _retrying.set()
+    try:
+        stop_hotspot()
+        state.set_network({**status(), "known": known()})
+        # Ask for the best saved network now rather than waiting for
+        # NetworkManager's own autoconnect timer to get round to it.
+        _run(["device", "connect", _wifi_device()], timeout=RETRY_WAIT_SECONDS)
+        global _retry_delay
+        if _wait_online(RETRY_WAIT_SECONDS):
+            _retry_delay = RETRY_SECONDS
+        else:
+            _retry_delay = min(_retry_delay * 2, RETRY_MAX_SECONDS)
+            start_hotspot()
+    finally:
+        _retrying.clear()
+    state.set_network({**status(), "known": known()})
+
+
 def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
     """Keep `state.network` current, and raise the hotspot when adrift.
 
@@ -390,6 +511,7 @@ def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
         stop_hotspot()
 
     offline_since = None
+    hotspot_since = time.time()
     while not stop_event.is_set():
         current = status()
         # `known` rides along so the control center can render the whole Wi-Fi
@@ -403,6 +525,13 @@ def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
             offline_since = None
         elif current["online"]:
             offline_since = None
+            global _retry_delay
+            _retry_delay = RETRY_SECONDS
+        elif current["hotspot"]:
+            offline_since = None
+            if _should_retry(hotspot_since):
+                _retry_known(state)
+                hotspot_since = time.time()
         elif not current["hotspot"]:
             now = time.time()
             offline_since = offline_since or now
@@ -410,6 +539,7 @@ def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
                 start_hotspot()
                 state.set_network({**status(), "known": known()})
                 offline_since = None
+                hotspot_since = time.time()
 
         # Faster while a join is running, so the page can show its progress.
         stop_event.wait(2.0 if _joining.is_set() else interval)

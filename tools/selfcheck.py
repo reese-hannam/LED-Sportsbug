@@ -23,6 +23,8 @@ What it covers, and why each one exists:
               at Python, so anything close to the 33ms budget here is over it
               there.
   ASSETS      The fonts and logos the panel expects to find on disk.
+  CONTAINMENT A renderer or thread that raises is skipped or restarted, not
+              fatal -- the device runs unattended for months.
 """
 
 import argparse
@@ -157,6 +159,202 @@ def check_config():
     check("config/bad face", len(hostile.faces) == 1 and
           len(hostile.faces[0]["slots"]) == 4, hostile.faces)
     print("  round-trips cleanly; hand-edited rubbish falls back instead of crashing")
+    check_config_damage()
+
+
+def check_config_damage():
+    """What a power cut, a failing SD card or a bad hand edit leaves behind
+    must cost settings, never the boot -- systemd would restart straight back
+    into the same file."""
+    import contextlib
+    import io
+    import json
+    import tempfile
+    scratch = tempfile.mkdtemp(prefix="sportsbug-check-")
+    real = config.CONFIG_PATH, config.PROJECT_ROOT, config.LEGACY_CONFIG_PATH
+    config.CONFIG_PATH = os.path.join(scratch, "config.v2.json")
+    config.LEGACY_CONFIG_PATH = os.path.join(scratch, "config.json")
+    config.PROJECT_ROOT = scratch
+    try:
+        state = AppState()
+        state.toggle_favorite("nfl", "CLE")      # persists: main file + backup
+        check("config/backup written", os.path.exists(config.CONFIG_PATH + ".bak"),
+              "no last-known-good copy after a successful save")
+
+        with open(config.CONFIG_PATH, "w") as f:
+            f.write('{"favorites": {"nfl": ["PI')   # torn mid-write
+        with contextlib.redirect_stdout(io.StringIO()):   # it says so, rightly
+            restored = config.load()
+        check("config/corrupt file falls back to the backup",
+              restored["favorites"]["nfl"] == ["CLE"], restored["favorites"])
+
+        os.unlink(config.CONFIG_PATH + ".bak")
+        check("config/corrupt file and no backup boots on defaults",
+              config.load()["brightness"] == config.DEFAULTS["brightness"], "")
+
+        open(os.path.join(scratch, ".config-dead.tmp"), "w").close()
+        with open(config.CONFIG_PATH, "w") as f:
+            json.dump({"brightness": "60", "rotate_seconds": float("nan"),
+                       "favorites": ["CLE"], "faces": 5, "wall_faces": {"x": 1},
+                       "alerts_enabled": "yes", "weather_lat": "41",
+                       "lifestyle_colors": [1], "active_sports": "nfl"}, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            data = config.load()
+        wrong = {k: data[k] for k in ("brightness", "rotate_seconds", "faces",
+                                      "alerts_enabled", "weather_lat", "lifestyle_colors",
+                                      "active_sports")
+                 if data[k] != config.DEFAULTS[k]}
+        check("config/wrong types fall back to defaults", not wrong, wrong)
+        check("config/stale temp files swept",
+              not os.path.exists(os.path.join(scratch, ".config-dead.tmp")), "")
+        try:
+            hostile = AppState()
+            with contextlib.redirect_stdout(io.StringIO()):
+                hostile.apply(data)
+            hostile.apply({"brightness": 900, "rotate_seconds": 0, "alert_seconds": -4,
+                           "mode": "nba", "favorites": {"nfl": "CLE"},
+                           "bet_styles": [1], "wall_faces": [{"widgets": 7},
+                                                             {"widgets": [{"kind": ["x"]}]}],
+                           "faces": [{"layout": ["quad"]}]})
+            ok = (hostile.brightness == 100 and hostile.rotate_seconds == 2.0
+                  and hostile.mode in config.SPORTS)
+            check("config/out-of-range values clamped", ok,
+                  (hostile.brightness, hostile.rotate_seconds, hostile.mode))
+        except Exception as e:  # noqa: BLE001 -- reported as a failure
+            check("config/hostile values don't stop boot", False, f"{type(e).__name__}: {e}")
+    finally:
+        config.CONFIG_PATH, config.PROJECT_ROOT, config.LEGACY_CONFIG_PATH = real
+        for name in os.listdir(scratch):
+            os.unlink(os.path.join(scratch, name))
+        os.rmdir(scratch)
+    print("  torn file -> backup; wrong types and out-of-range values -> defaults")
+
+
+# -- containment ------------------------------------------------------------
+
+def check_containment():
+    """A crash anywhere the panel can't see must not leave it dark or frozen:
+    the render loop skips what failed, and the threads restart themselves."""
+    section("CONTAINMENT")
+    import contextlib
+    import io
+    import threading
+    from unittest import mock
+
+    from app import main as m
+    from app.alerts import Alert, AlertQueue
+    from app.sources.base import FINAL, Game, Team
+
+    quiet = contextlib.redirect_stdout(io.StringIO())
+
+    # The poller and web server run under _supervise: one that raises comes back.
+    stop, runs = threading.Event(), []
+
+    def flaky():
+        runs.append(1)
+        if len(runs) >= 3:
+            stop.set()
+        raise RuntimeError("feed returned nonsense")
+
+    with quiet, contextlib.redirect_stderr(io.StringIO()), \
+            mock.patch.object(stop, "wait", lambda t=None: stop.is_set()):
+        m._supervise("test", flaky, stop)
+    check("contain/a crashed thread is restarted", len(runs) == 3, f"ran {len(runs)} times")
+
+    stop2, exits = threading.Event(), []
+
+    def exits_like_uvicorn():
+        exits.append(1)
+        if len(exits) >= 2:
+            stop2.set()
+        raise SystemExit(1)
+
+    with quiet, contextlib.redirect_stderr(io.StringIO()), \
+            mock.patch.object(stop2, "wait", lambda t=None: stop2.is_set()):
+        m._supervise("test", exits_like_uvicorn, stop2)
+    check("contain/sys.exit in a thread is restarted too", len(exits) == 2, f"{len(exits)}")
+
+    # The render loop's error report is throttled, not one stack per frame.
+    out = io.StringIO()
+    throttle = m._Throttle(30.0)
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        for _ in range(90):   # three seconds of a screen failing every frame
+            try:
+                raise ValueError("bad")
+            except ValueError:
+                throttle.report("render failed")
+    check("contain/errors are rate limited", out.getvalue().count("render failed") == 1,
+          out.getvalue()[:120])
+
+    # And what failed is skipped: the rotation moves on, a pin lets go, a
+    # broken alert card is dropped.
+    st, display, queue = AppState(), {}, AlertQueue()
+    m._skip_failed(st, display, queue, ("game:1", "game", None), None)
+    check("contain/a failing screen is advanced past", display.get("advance") is True, display)
+    st.pinned_id = "7"
+    m._skip_failed(st, {}, queue, ("game:7", "game", None), None)
+    check("contain/a failing pinned game is unpinned", st.pinned_id is None, st.pinned_id)
+    queue.push(Game("g", "nfl", Team("A"), Team("B")))
+    card = queue.current()
+    display = {}
+    m._skip_failed(st, display, queue, ("game:1", "game", None), card)
+    check("contain/a failing alert is dropped, the rotation left alone",
+          queue.current() is None and "advance" not in display, display)
+
+    # The renderers themselves, fed what a feed can actually send: nulls,
+    # numbers where text goes, a colour out of range, a year-1 date.
+    if EMULATE:
+        from app.render import cfb_bug, final_bug, mlb_bug, nfl_bug, schedule_bug
+        bugs = {"mlb": mlb_bug, "nfl": nfl_bug, "cfb": cfb_bug}
+        raised = []
+        for sport, state_ in itertools.product(bugs, ("pre", "live", FINAL)):
+            g = Game("g", sport, Team(None, None, None, "", None),
+                     Team("PIT", 10**12, (300, -1, 2)), state=state_, period=None,
+                     status_detail=None, start_utc="0001-01-01T00:00:00Z",
+                     detail={"clock": None, "yardline": 35, "down_distance": None,
+                             "bases": None, "balls": None, "timeouts_away": "2"})
+            fns = [bugs[sport].draw, final_bug.draw] + [
+                lambda c, g, k=k: schedule_bug.draw(c, g, k) for k in schedule_bug.LOOKS]
+            for fn in fns:
+                try:
+                    fn(StrictCanvas(), g)
+                except Exception as e:  # noqa: BLE001 -- reported as a failure
+                    raised.append(f"{sport}/{state_}: {type(e).__name__}: {e}")
+        check("contain/odd feed data draws", not raised, raised[:3])
+
+    # Alerts time themselves on the monotonic clock: NTP stepping the wall
+    # clock back an hour at boot must not hold a card on screen for an hour.
+    a = Alert("x", 8.0)
+    a.start()
+    a.started -= 9.0
+    with mock.patch("time.time", return_value=0.0):
+        check("contain/a clock jump doesn't hold an alert", a.expired, a.elapsed)
+
+    # Pushes from the poller and the web server against pops from the render
+    # loop: iterating the queue while another thread grows it used to raise.
+    q, errors, done = AlertQueue(duration=0.0), [], threading.Event()
+
+    def pusher():
+        try:
+            while not done.is_set():
+                q.push("card")
+        except Exception as e:  # noqa: BLE001 -- reported as a failure
+            errors.append(e)
+
+    t = threading.Thread(target=pusher, daemon=True)
+    t.start()
+    try:
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            q.current()
+            q.pending_count  # noqa: B018 -- the read is the test
+    except Exception as e:  # noqa: BLE001 -- reported as a failure
+        errors.append(e)
+    finally:
+        done.set()
+        t.join(1)
+    check("contain/alert queue is thread safe", not errors, errors[:1])
+    print("  threads restart, errors throttled, failed screens skipped, odd data drawn")
 
 
 # -- render -----------------------------------------------------------------
@@ -914,6 +1112,7 @@ def main():
     check_config()
     check_render(quick=args.quick)
     check_alerts()
+    check_containment()
     check_demo()
     if not args.quick:
         check_budget()

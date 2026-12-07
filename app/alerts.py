@@ -18,6 +18,7 @@ alert at all, but a leg landing is never quietly dropped while progress sits
 ahead of it.
 """
 
+import threading
 import time
 from collections import deque
 
@@ -44,12 +45,15 @@ class Alert:
         self.duration = duration
         self.started: float | None = None
 
+    # Monotonic, not wall-clock: the Pi has no RTC, and when NTP corrects the
+    # time after boot a wall-clock jump backwards would hold a card on screen
+    # for however far the clock moved (forwards, cut it off at once).
     def start(self) -> None:
-        self.started = time.time()
+        self.started = time.monotonic()
 
     @property
     def elapsed(self) -> float:
-        return 0.0 if self.started is None else time.time() - self.started
+        return 0.0 if self.started is None else time.monotonic() - self.started
 
     @property
     def expired(self) -> bool:
@@ -64,6 +68,12 @@ class AlertQueue:
         self._moments: deque[Moment] = deque()
         self._cards: deque = deque()      # the rest of the moment on screen
         self._active: Alert | None = None
+        # The poller pushes, the render loop pops, and the web server pushes
+        # test cards and clears -- all on different threads. _trim() and
+        # pending_count iterate the deque, and a push landing mid-iteration
+        # raises "deque mutated during iteration" in whichever thread was
+        # reading. RLock because push() calls push_moment().
+        self._lock = threading.RLock()
 
     def push(self, event) -> None:
         """A single stand-alone alert (a test, or anything without a play)."""
@@ -76,24 +86,26 @@ class AlertQueue:
     def push_moment(self, moment: Moment) -> None:
         if not moment.cards:
             return
-        self._moments.append(moment)
-        self._trim()
+        with self._lock:
+            self._moments.append(moment)
+            self._trim()
 
     def current(self) -> Alert | None:
         """The card that should be on screen right now, if any."""
-        if self._active is not None and self._active.expired:
-            self._active = None
-        if self._active is None:
-            if not self._cards and self._moments:
-                self._cards = deque(self._moments.popleft().cards)
-            if self._cards:
-                card = self._cards.popleft()
-                # Read at START time, not push time, so a slider change made
-                # while a score waited still applies to it.
-                duration = getattr(card, "duration", None) or self.duration
-                self._active = Alert(card, duration)
-                self._active.start()
-        return self._active
+        with self._lock:
+            if self._active is not None and self._active.expired:
+                self._active = None
+            if self._active is None:
+                if not self._cards and self._moments:
+                    self._cards = deque(self._moments.popleft().cards)
+                if self._cards:
+                    card = self._cards.popleft()
+                    # Read at START time, not push time, so a slider change
+                    # made while a score waited still applies to it.
+                    duration = getattr(card, "duration", None) or self.duration
+                    self._active = Alert(card, duration)
+                    self._active.start()
+            return self._active
 
     def _seconds(self, moment: Moment) -> float:
         return sum(getattr(c, "duration", None) or self.duration for c in moment.cards)
@@ -106,13 +118,16 @@ class AlertQueue:
             self._moments.remove(victim)
 
     def dismiss(self) -> None:
-        self._active = None
+        with self._lock:
+            self._active = None
 
     def clear(self) -> None:
-        self._active = None
-        self._cards.clear()
-        self._moments.clear()
+        with self._lock:
+            self._active = None
+            self._cards.clear()
+            self._moments.clear()
 
     @property
     def pending_count(self) -> int:
-        return len(self._cards) + sum(len(m.cards) for m in self._moments)
+        with self._lock:
+            return len(self._cards) + sum(len(m.cards) for m in self._moments)

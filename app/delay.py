@@ -30,19 +30,29 @@ from collections import deque
 # or the buffer would evict entries before they're old enough to serve.
 MAX_BUFFER_SECONDS = 330.0
 
+# A hard ceiling on entries too, independent of the clock. Pushes come once per
+# poll (every few seconds), so this is far beyond what 330 s ever holds.
+MAX_ENTRIES = 2000
+
 
 class DelayBuffer:
     """Timestamped snapshots of one thing; hands back whatever was current as of
     `now - delay`."""
 
     def __init__(self):
-        self._entries: deque[tuple[float, object]] = deque()
+        self._entries: deque[tuple[float, object]] = deque(maxlen=MAX_ENTRIES)
 
     def clear(self) -> None:
         self._entries.clear()
 
     def push(self, value, now: float | None = None) -> None:
         now = time.time() if now is None else now
+        if self._entries and now < self._entries[-1][0]:
+            # The wall clock went BACKWARDS (an NTP correction; the Pi has no
+            # RTC). Every stored timestamp now reads as the future, so the
+            # panel would sit on the oldest snapshot until time caught up --
+            # possibly hours. The history is meaningless; start it again.
+            self._entries.clear()
         self._entries.append((now, value))
         cutoff = now - MAX_BUFFER_SECONDS
         while len(self._entries) > 1 and self._entries[0][0] < cutoff:

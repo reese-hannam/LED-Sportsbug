@@ -15,6 +15,7 @@ AMBER = (255, 190, 0)
 WHITE = (255, 255, 255)
 DIM = (110, 110, 115)
 RED = (235, 70, 70)
+GREEN = (60, 210, 100)
 
 BOX = (2, 2, WIDTH - 4, HEIGHT - 4)
 
@@ -67,6 +68,20 @@ def draw_join_failed(canvas, ssid: str, detail: str) -> None:
     bigtext.fill(canvas, _reason(detail), why, WHITE)
 
 
+def draw_connected(canvas, ip: str | None, phase: float) -> None:
+    """Just joined from the setup page. The phone that did it has been moved
+    off the hotspot and needs to find the panel again on the home network --
+    so for a few minutes the panel says where. The .local name first, then
+    the bare address for the phones (some Android) that can't resolve it."""
+    heading, open_, where = rows(BOX, [3, 2, 3], gap=1)
+    bigtext.fill(canvas, "CONNECTED", heading, GREEN)
+    bigtext.fill(canvas, "NOW OPEN", open_, DIM)
+    if ip and int(phase / 5) % 2:
+        bigtext.fill(canvas, ip, where, AMBER)
+    else:
+        bigtext.fill(canvas, "SPORTSBUG.LOCAL", where, AMBER)
+
+
 def draw_connecting(canvas) -> None:
     heading, note = rows(BOX, [3, 2], gap=1)
     bigtext.fill(canvas, "WIFI", heading, AMBER)
@@ -103,6 +118,10 @@ def draw(canvas, network: dict, phase: float, host: str) -> bool:
 
     if not network.get("online"):
         draw_connecting(canvas)
+        return True
+
+    if network.get("just_joined"):
+        draw_connected(canvas, network.get("ip"), phase)
         return True
 
     return False

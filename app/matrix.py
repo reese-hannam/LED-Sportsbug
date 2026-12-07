@@ -171,4 +171,7 @@ def describe() -> str:
 
 def text_width(f, s: str) -> int:
     """Advance width of a string, matching how DrawText will lay it out."""
-    return sum(f.CharacterWidth(ord(ch)) for ch in s)
+    # A glyph the font lacks measures -1 on the real bindings (0 on the
+    # emulator). Summing a -1 per accented letter in a name made centred and
+    # right-anchored text drift; never let it shrink the width.
+    return sum(max(0, f.CharacterWidth(ord(ch))) for ch in ("" if s is None else str(s)))

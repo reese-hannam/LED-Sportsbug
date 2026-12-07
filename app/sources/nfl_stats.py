@@ -19,6 +19,8 @@ import time
 
 import requests
 
+from .base import get_json, trim_oldest
+
 SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary"
 ROSTER = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/{team}/roster"
 DEPTHCHART = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/{team}/depthcharts"
@@ -38,6 +40,12 @@ ROSTER_TTL = 3600.0
 # roster found" in the bet form until the hour ran out. Long enough to stop a
 # genuinely-down endpoint being hammered on every keystroke, no longer.
 EMPTY_TTL = 30.0
+
+# Most games' box scores kept at once. Each entry is one game's player stat
+# tables; a full Sunday is 16 games. Oldest are dropped first.
+SUMMARY_CACHE_MAX = 32
+# Team rosters / depth charts kept. 32 teams, plus slack for odd input.
+ROSTER_CACHE_MAX = 40
 
 
 def _fresh(entry, ttl: float) -> bool:
@@ -402,17 +410,25 @@ class NFLPlayerStats:
 
         summary = {}
         try:
-            r = self._session.get(SUMMARY, params={"event": event_id}, timeout=10)
-            r.raise_for_status()
-            summary = r.json() or {}
-        except (requests.RequestException, ValueError):
+            data = get_json(self._session, SUMMARY, {"event": event_id})
+            # Keep only the box score's player tables -- all that player_stats()
+            # and game_players() read. The full summary is ~0.5 MB of JSON
+            # (drives, win probability, news, odds) and this lives for hours.
+            box = data.get("boxscore") or {}
+            summary = {"boxscore": {"players": box.get("players") or []}}
+        except (requests.RequestException, ValueError, AttributeError):
             # A failed poll must not crash the scoreboard -- fall back to
             # whatever was cached before, even if stale, rather than nothing.
+            # Stamped as fresh so a down endpoint is retried once per TTL,
+            # not on every prop of every poll.
             if hit:
+                self._cache[event_id] = (time.time(), hit[1])
                 return hit[1]
             summary = {}
 
+        self._cache.pop(event_id, None)  # re-insert as newest
         self._cache[event_id] = (time.time(), summary)
+        trim_oldest(self._cache, SUMMARY_CACHE_MAX)
         return summary
 
     def stats_for(self, event_id: str, player_id: str) -> dict:
@@ -445,9 +461,7 @@ class _RosterCache:
 
         players = []
         try:
-            r = self._session.get(ROSTER.format(team=team_abbrev), timeout=10)
-            r.raise_for_status()
-            payload = r.json() or {}
+            payload = get_json(self._session, ROSTER.format(team=team_abbrev))
             for group in payload.get("athletes") or []:
                 if not isinstance(group, dict):
                     continue
@@ -463,13 +477,14 @@ class _RosterCache:
                         "name": item.get("displayName") or item.get("fullName", ""),
                         "position": position,
                     })
-        except (requests.RequestException, ValueError, KeyError, TypeError):
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
             # Keep serving the last good roster rather than an empty picker.
             if hit:
                 return hit[1]
             players = []
 
         self._cache[team_abbrev] = (time.time(), players)
+        trim_oldest(self._cache, ROSTER_CACHE_MAX)
         return players
 
 
@@ -535,11 +550,9 @@ class _DepthChartCache:
 
         slots: dict = {}
         try:
-            r = self._session.get(DEPTHCHART.format(team=team_abbrev), timeout=10)
-            r.raise_for_status()
-            payload = r.json() or {}
+            payload = get_json(self._session, DEPTHCHART.format(team=team_abbrev))
             for formation in payload.get("depthchart") or []:
-                for key, pos in (formation.get("positions") or {}).items():
+                for key, pos in ((formation or {}).get("positions") or {}).items():
                     athletes = [
                         {"id": str(a["id"]), "name": a.get("displayName", "")}
                         for a in pos.get("athletes") or []
@@ -550,11 +563,12 @@ class _DepthChartCache:
                         # (goal-line, nickel, ...) -- keep the longest list seen.
                         if key not in slots or len(athletes) > len(slots[key]):
                             slots[key] = athletes
-        except (requests.RequestException, ValueError, KeyError, TypeError):
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
             if hit:
                 return hit[1]
 
         self._cache[team_abbrev] = (time.time(), slots)
+        trim_oldest(self._cache, ROSTER_CACHE_MAX)
         return slots
 
     def curated(self, team_abbrev: str) -> list:

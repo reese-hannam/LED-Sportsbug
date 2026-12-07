@@ -41,6 +41,7 @@ from .events import Event
 from .fantasy_events import FantasyEventDetector, FantasyEvent, TOUCHDOWN
 from .sources.nfl_playstats import deltas_with_pat, add_into, reconcile, DERIVED_STATS
 from .sources.nfl_stats import apply_combos
+from .sources.base import trim_oldest
 
 # How long a scoring play and its score alert wait for each other. The
 # scoreboard and the play feed are separate endpoints and either can lead by a
@@ -53,6 +54,10 @@ ASSEMBLY_WINDOW = 8.0
 # ("... extra point is GOOD"). Once that touchdown's moment has been shown, a
 # +1 inside this window is the PAT we already told you about, not a new score.
 PAT_ABSORB_SECONDS = 45.0
+
+# Games whose processed play ids are remembered. A full Sunday is 16; a game
+# that drops out of this is long over (and would only be re-seeded, silently).
+MAX_GAMES = 64
 
 
 @dataclass
@@ -148,10 +153,12 @@ class PlayEngine:
         gid = str(game.id)
         bets = [b for b in book.bets if b.sport == "nfl" and str(b.game_id) == gid]
 
+        self._forget_removed(book)
         seen = self._seen.get(gid)
         first = seen is None
         if first:
             seen = self._seen[gid] = set()
+            trim_oldest(self._seen, MAX_GAMES)
         # A bet added mid-game is seeded too: its first reading is its
         # starting point, not "+45 yards" out of nowhere.
         self._fresh = {b.id for b in bets if b.id not in self._announced}
@@ -193,6 +200,20 @@ class PlayEngine:
             moments.append(box)
         self._seed([p for p in progress if p.bet.id in self._fresh], book, others)
         return progress, moments
+
+    def _forget_removed(self, book) -> None:
+        """Drop memory of bets and parlays no longer in the book.
+
+        Settled bets are swept from the book an hour after they finish, but
+        their ids stayed here for the life of the process -- months, on a
+        panel nobody restarts. Nothing can be announced about a bet that is
+        gone, so there is nothing to lose by forgetting it.
+        """
+        bet_ids = {b.id for b in book.bets}
+        for bid in [k for k in self._announced if k not in bet_ids]:
+            del self._announced[bid]
+        self._hit &= bet_ids
+        self._parlays_done &= {p.id for p in book.parlays}
 
     # -- one play -----------------------------------------------------------
 
