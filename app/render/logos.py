@@ -27,7 +27,7 @@ ASSETS = os.path.join(
 
 # The size each sport's SCORE BUG uses. The pre-game layouts ask for bigger
 # artwork explicitly. College is 12 because its rank column takes the room.
-BUG_SIZE = {"nfl": 16, "mlb": 16, "cfb": 12}
+BUG_SIZE = {"nfl": 16, "mlb": 16, "nba": 16, "cfb": 12}
 
 # (sport, key) -> [(x, y, (r, g, b))] or None when there's no artwork.
 _cache: dict = {}
@@ -60,7 +60,7 @@ def _load(sport: str, key: str, size: int):
 # first, so every entry point other than app.main -- tools/preview.py included
 # -- crashed with NameError the moment it drew a score bug. A module owns its
 # own default; callers override it.
-_enabled: dict = {"mlb": True, "nfl": True, "cfb": False}
+_enabled: dict = {"mlb": True, "nfl": True, "nba": True, "cfb": False}
 
 
 def set_enabled(mapping: dict) -> None:

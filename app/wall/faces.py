@@ -10,6 +10,7 @@ so switching between them never loses anything.
 import copy
 import uuid
 
+from ..config import SPORTS
 from . import widgets as wd
 
 COLS, ROWS, CELL = 8, 4, 16
@@ -85,7 +86,7 @@ def clean_widget(raw, countdown_ids=None):
             opts[key] = val if (countdown_ids is None or val in countdown_ids) else None
         elif kind_ == "team":
             sport, abbrev = wd.team_ref(val)
-            opts[key] = f"{sport}:{abbrev}" if abbrev and sport in ("nfl", "mlb", "cfb") else ""
+            opts[key] = f"{sport}:{abbrev}" if abbrev and sport in SPORTS else ""
     return {"id": str(raw.get("id") or _id())[:12], "kind": kind,
             "x": x, "y": y, "w": w, "h": h, "opts": opts}
 

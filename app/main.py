@@ -28,10 +28,11 @@ from .sources.base import FINAL, PRE
 from .sources.mlb import MLBSource, BatterLines, ScoringPlays
 from .sources.nfl import NFLSource
 from .sources.cfb import CFBSource
+from .sources.nba import NBASource
 from .sources.replay import NFLReplaySource, Recording, load_payload
 from .sources.nfl_plays import NFLPlayFeed, load_recorded, with_team_abbrev
 from .sources import weather as weather_source
-from .render import (mlb_bug, nfl_bug, cfb_bug, logos, schedule_bug, alert as alert_render,
+from .render import (mlb_bug, nfl_bug, cfb_bug, nba_bug, logos, schedule_bug, alert as alert_render,
                      bet_alert, bets_page, fantasy_alert,
                      lifestyle_clock, lifestyle_weather, lifestyle_message,
                      lifestyle_countdown, lifestyle_faces, lifestyle_theme,
@@ -58,7 +59,7 @@ RECAP_POLL_SECONDS = 900
 PLAY_POLL_SECONDS = 4.0
 REPLAY_PLAY_POLL_SECONDS = 1.0
 
-RENDERERS = {"mlb": mlb_bug, "nfl": nfl_bug, "cfb": cfb_bug}
+RENDERERS = {"mlb": mlb_bug, "nfl": nfl_bug, "cfb": cfb_bug, "nba": nba_bug}
 
 
 def lan_ip() -> str:
@@ -100,6 +101,8 @@ def build_source(state: AppState, sport: str):
         return MLBSource(date=state.mlb_date)
     if sport == "cfb":
         return CFBSource()
+    if sport == "nba":
+        return NBASource()
     if state.replay_id:
         return NFLReplaySource(state.replay_id, speed=state.replay_speed)
     return NFLSource(
@@ -230,19 +233,21 @@ def _publish(state: AppState, progress_by_bet: dict, sport: str) -> None:
         state.persist()
 
 
-def _box_bets(state, tracker, bet_detector, assembler, games, progress_by_bet, now):
-    """Baseball props: box-score snapshots, diffed cycle to cycle."""
-    prog = tracker.progress(state.bets, games, sport="mlb")
+def _box_bets(state, tracker, bet_detector, assembler, games, progress_by_bet, now,
+              sport="mlb"):
+    """Baseball and basketball props: box-score snapshots, diffed cycle to
+    cycle. Neither has a play feed worth following the way the NFL's is."""
+    prog = tracker.progress(state.bets, games, sport=sport)
     for p in prog:
         progress_by_bet[p.bet.id] = p
-    _publish(state, progress_by_bet, "mlb")
-    cards = bet_detector.detect(prog, state.bets, styles=state.bet_styles,
+    _publish(state, progress_by_bet, sport)
+    cards = bet_detector.detect(prog, state.bets, styles=state.bet_card_styles(),
                                 durations=state.bet_durations,
                                 parlay_context=state.parlay_context,
                                 page_seconds=state.parlay_page_seconds,
                                 by_bet=progress_by_bet)
     if cards:
-        assembler.add_moment(Moment(game_id="", key=f"box:mlb:{now:.3f}",
+        assembler.add_moment(Moment(game_id="", key=f"box:{sport}:{now:.3f}",
                                     cards=cards, detected_at=now))
 
 
@@ -298,7 +303,7 @@ def _follow_plays(state, source, games, engine, assembler, tracker, play_feed,
             prog, moments = engine.step(
                 g, plays, state.bets, official=official, others=dict(progress_by_bet),
                 game_final=(g.state == FINAL), now=now,
-                bet_styles=state.bet_styles, bet_durations=state.bet_durations,
+                bet_styles=state.bet_card_styles(), bet_durations=state.bet_durations,
                 fantasy_book=state.fantasy, fantasy_styles=state.fantasy_styles,
                 fantasy_durations=state.fantasy_durations,
                 parlay_context=state.parlay_context,
@@ -485,7 +490,8 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
             try:
                 if sport not in wall_sources:
                     wall_sources[sport] = (MLBSource() if sport == "mlb" else
-                                           CFBSource() if sport == "cfb" else NFLSource())
+                                           CFBSource() if sport == "cfb" else
+                                           NBASource() if sport == "nba" else NFLSource())
                 state.set_wall_games(sport, wall_sources[sport].fetch())
             except Exception as e:  # noqa: BLE001 -- a side poll must not stop the main one
                 state.set_error(f"wall {sport}: {type(e).__name__}: {e}")
@@ -532,13 +538,14 @@ def poller(state: AppState, queue: AlertQueue, display: dict, stop: threading.Ev
 
                 state.set_games(sport, games, generation)
 
-                if sport == "mlb":
+                if sport in ("mlb", "nba"):
                     _box_bets(state, tracker, bet_detector, assembler, games,
-                              progress_by_bet, now)
+                              progress_by_bet, now, sport)
                 elif sport == "nfl":
                     nfl_games = games
                     _nfl_baseline(state, tracker, engine, games, progress_by_bet)
-                # College football has no bet or fantasy plumbing.
+                # College football has no bet or fantasy plumbing, and NBA
+                # has bets (above) but no fantasy.
 
                 events = detector.detect(games)
                 if state.alerts_enabled:
@@ -618,7 +625,7 @@ def main():
     p = argparse.ArgumentParser()
     # These default to None, not to a value: a flag that happens to equal the
     # stored setting must still count as "explicitly passed" and win over it.
-    p.add_argument("--mode", choices=("mlb", "nfl", "cfb"))
+    p.add_argument("--mode", choices=("mlb", "nfl", "cfb", "nba"))
     p.add_argument("--rotate", type=float, help="seconds per game")
     p.add_argument("--brightness", type=int)
     p.add_argument("--port", type=int, default=8080, help="control center port")

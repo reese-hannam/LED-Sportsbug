@@ -35,7 +35,7 @@ DEFAULTS = {
     "include_finished": False,
     # College is off by default: at the 12px the rank column leaves room for,
     # most college crests read as a coloured blob. Turn it on and judge.
-    "show_logos": {"mlb": True, "nfl": True, "cfb": False},
+    "show_logos": {"mlb": True, "nfl": True, "cfb": False, "nba": True},
     # Narrow a sport to just your favourite teams' games. Per sport, so the
     # whole NFL slate and only your two baseball teams is a valid setup.
     "favorites_only": {"mlb": False, "nfl": False, "cfb": False},
@@ -54,6 +54,8 @@ DEFAULTS = {
     "bet_durations": {},
     # Follow a full-screen parlay-leg alert with the whole ticket, paged.
     "parlay_context": False,
+    # "every" or "milestones" -- see bet_events.PACE_KEY.
+    "bet_progress_pace": "every",
     "bets_in_rotation": True,
     "parlay_page_seconds": 4.0,
     "cfb_filters": [],
@@ -97,8 +99,10 @@ DEFAULTS = {
 
 # Every sport the app knows about. College football is scores + favourite-team
 # alerts only -- no fantasy or betting -- so it appears here but not in the
-# bet/fantasy plumbing.
-SPORTS = ("mlb", "nfl", "cfb")
+# bet/fantasy plumbing. NBA has bets but no fantasy.
+SPORTS = ("mlb", "nfl", "cfb", "nba")
+# The sports player props can be placed on.
+BET_SPORTS = ("mlb", "nfl", "nba")
 
 
 def load() -> dict:

@@ -107,6 +107,10 @@ class EventDetector:
             if current == previous:
                 continue
 
+            if g.sport == "nba":
+                events.extend(self._nba_lead_change(g, previous, current))
+                continue
+
             last_play = g.detail.get("last_play", "")
             scorer, how = describe_score(last_play)
 
@@ -147,3 +151,57 @@ class EventDetector:
                 ))
 
         return events
+
+    def _nba_lead_change(self, g: Game, previous: tuple, current: tuple) -> list[Event]:
+        """Basketball doesn't alert per basket: there's one every 20 seconds,
+        and a favourite's game would never let the panel show anything else.
+
+        What's worth interrupting for is a team TAKING the lead in crunch time
+        -- the 4th quarter or overtime. A tie doesn't fire (nobody leads), and
+        going from a tie back to the same team that led before still counts,
+        because the other side had just pulled level.
+        """
+        if to_period(g) < 4:
+            return []
+
+        def leader(score):
+            return (score[0] > score[1]) - (score[0] < score[1])   # 1 away, -1 home, 0 tied
+
+        before, now = leader(previous), leader(current)
+        if now == 0 or now == before:
+            return []
+        side = "away" if now > 0 else "home"
+        team = g.away if side == "away" else g.home
+        opponent = g.home if side == "away" else g.away
+        key = f"nba:{g.id}:lead:{current[0]}-{current[1]}"
+        if key in self._seen_keys:
+            return []
+        self._seen_keys.add(key)
+        margin = abs(current[0] - current[1])
+        points = max(0, (current[0] - previous[0]) if side == "away" else (current[1] - previous[1]))
+        return [Event(
+            kind=SCORE,
+            game_id=g.id,
+            sport=g.sport,
+            team=team,
+            opponent=opponent,
+            points=points,
+            label="TAKES LEAD",
+            away=g.away,
+            home=g.home,
+            period=g.period,
+            key=key,
+            clock=g.detail.get("clock", ""),
+            scorer=(team.name or team.abbrev).upper(),
+            how=f"UP {margin}",
+            priority=SCORE_PRIORITY,
+            detail=dict(g.detail),
+        )]
+
+
+def to_period(g: Game) -> int:
+    """The quarter number of a basketball game: 5+ is overtime, 0 before tip."""
+    try:
+        return int(g.detail.get("period_num") or 0)
+    except (TypeError, ValueError):
+        return 0

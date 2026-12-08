@@ -1,6 +1,6 @@
 """Download team logos and pre-shrink them to panel size.
 
-    .venv/bin/python tools/fetch_logos.py            # all three sports
+    .venv/bin/python tools/fetch_logos.py            # all four sports
     .venv/bin/python tools/fetch_logos.py --sport nfl --size 16
 
 Run once -- deploy/install-pi.sh does it for you. The logos are the leagues'
@@ -101,11 +101,12 @@ FCS_TEAMS = ("https://sports.core.api.espn.com/v2/sports/football/leagues/"
 ALIASES = {
     "mlb": {"AZ": "ari", "CWS": "chw"},
     "nfl": {},
+    "nba": {},   # ESPN's lowercased NBA abbreviations match ours (gs, ny, sa, utah, wsh)
 }
 
 # What each sport needs. The first is the score bug's size, the rest are for
 # the larger pre-game layouts.
-SIZES = {"nfl": (16, 28), "mlb": (16, 28), "cfb": (12, 28)}
+SIZES = {"nfl": (16, 28), "mlb": (16, 28), "nba": (16, 28), "cfb": (12, 28)}
 
 
 def fcs_ids(year=2026):
@@ -129,7 +130,7 @@ def sources(sport: str):
         ids = [tid for teams in CONFERENCE_TEAMS.values() for tid, _a, _n in teams]
         ids += [i for i in fcs_ids() if i not in set(ids)]
         return [(tid, tid, "ncaa") for tid in ids]
-    path = {"nfl": "nfl", "mlb": "mlb"}[sport]
+    path = {"nfl": "nfl", "mlb": "mlb", "nba": "nba"}[sport]
     alias = ALIASES.get(sport, {})
     return [(t["abbrev"].upper(), alias.get(t["abbrev"].upper(), t["abbrev"].lower()), path)
             for t in team_list(sport)]
@@ -226,11 +227,11 @@ def fetch_raw(job, sport=None):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--sport", choices=("nfl", "mlb", "cfb"), action="append")
+    p.add_argument("--sport", choices=("nfl", "mlb", "nba", "cfb"), action="append")
     p.add_argument("--size", type=int, action="append",
                    help="override the sizes for this sport (repeatable)")
     args = p.parse_args()
-    sports = args.sport or ["nfl", "mlb", "cfb"]
+    sports = args.sport or ["nfl", "mlb", "nba", "cfb"]
 
     for sport in sports:
         jobs = sources(sport)

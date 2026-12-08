@@ -5,7 +5,8 @@ picks the right one and turns a stat value into a Progress. Both providers cache
 per game, so N props in the same game cost ONE request, not N -- which is the
 whole reason bets are grouped by game here rather than fetched one at a time.
 
-This is the BOX-SCORE side of bet tracking. It drives baseball props outright,
+This is the BOX-SCORE side of bet tracking. It drives baseball and basketball
+props outright -- snapshots polled with the scoreboard, diffed cycle to cycle --
 and for NFL it is the reconciling source: NFL props are driven play by play
 (sources/nfl_playstats.py, moments.PlayEngine), so an alert lands with the play
 that caused it, and box_value() is what that engine checks its numbers against.
@@ -20,12 +21,14 @@ from .bets import Progress, evaluate
 from .sources.base import FINAL
 from .sources.mlb_stats import MLBPlayerStats
 from .sources.nfl_stats import NFLPlayerStats
+from .sources.nba_stats import NBAPlayerStats
 
 
 class BetTracker:
     def __init__(self):
         self._nfl = NFLPlayerStats()
         self._mlb = MLBPlayerStats()
+        self._nba = NBAPlayerStats()
 
     def _stats_for(self, sport: str, game_id: str, player_id: str) -> dict:
         try:
@@ -33,6 +36,8 @@ class BetTracker:
                 return self._nfl.stats_for(game_id, player_id) or {}
             if sport == "mlb":
                 return self._mlb.stats_for(game_id, player_id) or {}
+            if sport == "nba":
+                return self._nba.stats_for(game_id, player_id) or {}
         except Exception:
             # A stat lookup must never be able to take the scoreboard down.
             pass
@@ -64,6 +69,8 @@ class BetTracker:
                 return self._nfl.players_in(game_id) or []
             if sport == "mlb":
                 return self._mlb.players_in(game_id) or []
+            if sport == "nba":
+                return self._nba.players_in(game_id) or []
         except Exception:
             pass
         return []
@@ -78,6 +85,9 @@ def roster(sport: str, team_abbrev: str) -> list[dict]:
         if sport == "mlb":
             from .sources.mlb_stats import roster as mlb_roster
             return mlb_roster(team_abbrev) or []
+        if sport == "nba":
+            from .sources.nba_stats import roster as nba_roster
+            return nba_roster(team_abbrev) or []
     except Exception:
         pass
     return []
@@ -86,12 +96,15 @@ def roster(sport: str, team_abbrev: str) -> list[dict]:
 def curated_roster(sport: str, team_abbrev: str) -> list[dict]:
     """The players people actually bet on, grouped by position -- starters at
     the skill positions plus the kicker and pass rushers, not a full 53-man
-    roster. NFL only, since that's where roster depth actually matters for
-    props; MLB's lineup is small enough that the full roster already works."""
+    roster. NBA gets its ten-man rotation off the depth chart. MLB has none:
+    its lineup is small enough that the full roster already works."""
     try:
         if sport == "nfl":
             from .sources.nfl_stats import curated_roster as nfl_curated
             return nfl_curated(team_abbrev) or []
+        if sport == "nba":
+            from .sources.nba_stats import curated_roster as nba_curated
+            return nba_curated(team_abbrev) or []
     except Exception:
         pass
     return []
@@ -103,6 +116,9 @@ def _catalog(sport: str) -> list[dict]:
         return STAT_CATALOG
     if sport == "mlb":
         from .sources.mlb_stats import STAT_CATALOG
+        return STAT_CATALOG
+    if sport == "nba":
+        from .sources.nba_stats import STAT_CATALOG
         return STAT_CATALOG
     return []
 

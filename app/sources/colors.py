@@ -35,6 +35,21 @@ NFL = {
     "TEN": (12, 35, 64), "WSH": (90, 20, 20),
 }
 
+# Where ESPN's primary is near-black or navy (BKN, SA, DEN, IND, LAC, NO), the
+# team's own brighter second color is used instead, same as the tables above.
+NBA = {
+    "ATL": (200, 16, 46), "BOS": (0, 131, 72), "BKN": (196, 206, 212),
+    "CHA": (0, 140, 168), "CHI": (206, 17, 65), "CLE": (134, 0, 56),
+    "DAL": (0, 100, 177), "DEN": (254, 197, 36), "DET": (200, 16, 46),
+    "GS": (253, 185, 39), "HOU": (206, 14, 45), "IND": (255, 213, 32),
+    "LAC": (200, 16, 46), "LAL": (85, 37, 131), "MEM": (93, 118, 169),
+    "MIA": (152, 0, 46), "MIL": (0, 71, 27), "MIN": (38, 96, 146),
+    "NO": (180, 151, 90), "NY": (245, 132, 38), "OKC": (0, 122, 193),
+    "ORL": (0, 80, 181), "PHI": (29, 66, 138), "PHX": (229, 96, 32),
+    "POR": (224, 58, 62), "SAC": (91, 43, 130), "SA": (196, 206, 212),
+    "TOR": (206, 17, 65), "UTAH": (121, 163, 220), "WSH": (227, 24, 55),
+}
+
 # Below this perceived luminance a color is indistinguishable from black on the panel.
 MIN_LUMA = 90
 
@@ -52,5 +67,6 @@ def led(rgb: tuple, min_luma: int = MIN_LUMA) -> tuple:
 
 
 def team_color(sport: str, abbrev: str) -> tuple:
-    table = MLB if sport == "mlb" else NFL
+    # cfb has always borrowed the NFL table; only NBA and MLB have their own.
+    table = {"mlb": MLB, "nba": NBA}.get(sport, NFL)
     return led(table.get(abbrev.upper(), (200, 200, 200)))

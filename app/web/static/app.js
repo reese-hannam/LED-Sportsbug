@@ -18,8 +18,8 @@ const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const clone = o => JSON.parse(JSON.stringify(o));
-const SPORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'College football'};
-const SPORT_SHORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'CFB'};
+const SPORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'College football', nba: 'NBA'};
+const SPORT_SHORT = {mlb: 'MLB', nfl: 'NFL', cfb: 'CFB', nba: 'NBA'};
 
 /* ---- talking to the panel ------------------------------------------- */
 async function call(method, url, body) {
@@ -1091,12 +1091,12 @@ function renderSports(s) {
         favs.length ? esc(favs.slice(0, 3).join(', ') + (favs.length > 3 ? ` +${favs.length - 3}` : '')) : 'None',
         `data-act="favs" data-sport="${sp}"`);
     }).join('')}</div>
-    <p class="foot">Favourites get scoring alerts.</p>
+    <p class="foot">Favourites get scoring alerts. NBA alerts when a team takes the lead in the 4th quarter or overtime.</p>
 
     <h2>When nothing is live</h2>
     <div class="group">
       ${row('This week’s games<small>Upcoming games, with kickoff and the spread</small>', sw(s.schedule_mode, 'data-ch="schedule"'))}
-      <div class="row stack"><div class="top"><span>Last week’s scores<small class="muted" style="display:block;font-size:13px">Finals first, then this week’s games${s.sports.includes('mlb') ? '. Baseball shows yesterday’s.' : ''}</small></span></div>
+      <div class="row stack"><div class="top"><span>Last week’s scores<small class="muted" style="display:block;font-size:13px">Finals first, then this week’s games${s.sports.includes('mlb') || s.sports.includes('nba') ? '. Baseball and basketball show yesterday’s.' : ''}</small></span></div>
         <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="recap" data-sport="${sp}"
           aria-pressed="${!!(s.recap || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
       <div class="row stack"><div class="top"><span>Keep showing the schedule during live games</span></div>
@@ -1201,7 +1201,7 @@ const selected = new Set();
 function renderPicks(s) {
   const el = $('#tab-picks');
   const key = JSON.stringify([picksPane, selecting, [...selected], s.bets, s.parlays, s.replay_id, s.bet_styles,
-    s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.fantasy,
+    s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.bet_progress_pace, s.fantasy,
     s.fantasy_styles, s.fantasy_durations]);
   paint(el, key, () => `
     <div class="head"><h1>Picks</h1>
@@ -1256,6 +1256,10 @@ function betsPane(s) {
     ${row('Show bets between games', sw(s.bets_in_rotation, 'data-ch="set" data-key="bets_in_rotation"'))}
     ${row('Show the whole parlay after a leg', sw(s.parlay_context, 'data-ch="plctx"'))}
     ${s.parlay_context ? sliderRow('Each parlay screen', s.parlay_page_seconds, FMT.secs, 3, 20, 0.5, 'data-plpage="1"') : ''}
+    <div class="row stack"><div class="top"><span>Progress alerts<small class="muted" style="display:block;font-size:13px">${s.bet_progress_pace === 'milestones'
+      ? 'Only at 25%, 50% and 75% of the goal. Hits and losses always show.'
+      : 'Every time the number goes up, like each basket or catch.'}</small></span></div>
+      ${seg([['every', 'Every change'], ['milestones', 'Milestones']], s.bet_progress_pace || 'every', 'data-act="pace"', true)}</div>
   </div>${styleRows('bet', s.bet_categories, s.bet_styles, s.bet_durations, s.duration_range)}`;
   return html;
 }
@@ -1298,8 +1302,8 @@ function fantasyPane(s) {
 
 /* ---- add a bet: a short guided form ---------------------------------- */
 async function betSheet() {
-  const sports = ['nfl', 'mlb'].filter(sp => S.games.some(g => g.sport === sp));
-  if (!sports.length) { toast('Turn on NFL or MLB to bet on their games'); return; }
+  const sports = ['nfl', 'nba', 'mlb'].filter(sp => S.games.some(g => g.sport === sp));
+  if (!sports.length) { toast('Turn on NFL, NBA or MLB to bet on their games'); return; }
   const B = {sport: sports[0], game: '', team: '', player: '', stat: '', dir: 'over', allPlayers: false, allStats: false,
              catalog: [], players: [], curated: false};
   const sh = sheet({title: 'Add bet', right: '<button class="btn primary small" data-b="add">Add</button>', body: '<div id="bf"></div>'});
@@ -1358,7 +1362,7 @@ async function betSheet() {
           `<option value="${esc(x.key)}" ${x.key === B.stat ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>
         ${row('Show every market', sw(B.allStats, 'data-bc="alls"'))}
       </div>
-      ${fixed ? `<p class="foot">${esc(market.label)} hits on his first touchdown.</p>` : `
+      ${fixed ? `<p class="foot">${esc(market.label)} is a yes-or-no bet. It hits the moment it happens.</p>` : `
       <h2>Goal</h2>
       <div class="group">
         <div class="row">${seg([['over', 'Over'], ['under', 'Under']], B.dir, 'data-b="dir"', true)}</div>
@@ -1575,6 +1579,7 @@ const ACTIONS = {
   'bet-new': () => betSheet(),
   'bet-del': t => act(DEL('/api/bets/' + t.dataset.id)),
   'parlay-del': t => act(DEL('/api/parlays/' + t.dataset.id)),
+  pace: t => act(POST('/api/bets/progress-pace', {pace: t.dataset.val})),
   'select-on': () => { selecting = true; selected.clear(); render(); },
   'select-off': () => { selecting = false; selected.clear(); render(); },
   'parlay-make': async () => {

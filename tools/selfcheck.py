@@ -826,10 +826,122 @@ def check_assets():
               "missing characters the clock needs")
 
     from app.render import logos
-    counts = {s: logos.available(s) for s in ("mlb", "nfl", "cfb")}
+    counts = {s: logos.available(s) for s in config.SPORTS}
     check("assets/logos", all(v > 0 for v in counts.values()), f"{counts}")
     print(f"  {len(bigtext.LADDER)} fonts, logos: " +
           ", ".join(f"{k} {v}" for k, v in counts.items()))
+
+
+# -- nba --------------------------------------------------------------------
+
+def check_nba():
+    """Basketball: lead-change alerts instead of one per basket, the box-score
+    parser, and props flowing through the same path as baseball's."""
+    section("NBA")
+    from app import main as m
+    from app.bet_events import BetEventDetector as BetDetector
+    from app.bets import Bet, OVER, UNDER, HIT, BUSTED
+    from app.events import EventDetector
+    from app.moments import MomentAssembler
+    from app.sources.base import Game, Team, LIVE, FINAL
+    from app.sources import nba, nba_stats
+    from app.render import nba_bug, final_bug
+
+    def game(a, h, q, state=LIVE):
+        return Game("n1", "nba", Team("BOS", a, name="Celtics"), Team("NY", h, name="Knicks"),
+                    state=state, period="4TH", detail={"period_num": q, "clock": "1:02"})
+
+    det = EventDetector()
+    fired = []
+    for a, h, q in [(50, 48, 2), (52, 55, 3), (70, 70, 4), (72, 70, 4), (74, 70, 4),
+                    (74, 76, 4), (80, 79, 5)]:
+        fired += [(e.team.abbrev, e.label) for e in det.detect([game(a, h, q)])]
+    check("nba/alerts only on a crunch-time lead change",
+          fired == [("BOS", "TAKES LEAD"), ("NY", "TAKES LEAD"), ("BOS", "TAKES LEAD")], fired)
+
+    check("nba/period labels",
+          [nba._period(s) for s in (
+              {"period": 2, "type": {"state": "in", "name": "STATUS_HALFTIME"}},
+              {"period": 5, "type": {"state": "in"}},
+              {"period": 6, "type": {"state": "post"}},
+              {"period": 3, "type": {"state": "in", "name": "STATUS_END_PERIOD"}})]
+          == ["HALF", "OT", "F/2OT", "END 3"], "")
+
+    summary = {"boxscore": {"players": [{"team": {"abbreviation": "GS"}, "statistics": [{
+        "keys": ["minutes", "points", "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+                 "rebounds", "assists", "steals", "blocks", "turnovers"],
+        "athletes": [
+            {"athlete": {"id": "1", "displayName": "A"}, "stats": ["30", "27", "5-9", "11", "4", "1", "0", "2"]},
+            {"athlete": {"id": "2", "displayName": "B"}, "stats": [], "didNotPlay": True},
+            {"athlete": {"id": "3", "displayName": "C"}, "stats": ["--", "--", "--", "--", "--", "--", "--", "--"]},
+        ]}]}]}}
+    one = nba_stats.player_stats(summary, "1")
+    check("nba/box score parses", one.get("points") == 27 and one.get("threes") == 5
+          and one.get("pts_reb_ast") == 42 and one.get("double_double") == 1
+          and one.get("triple_double") == 0, one)
+    check("nba/no line is absent, not zero",
+          nba_stats.player_stats(summary, "2") == {} and "points" not in
+          nba_stats.player_stats(summary, "3"), "")
+
+    # Props through main's box-score path, exactly as baseball's go.
+    state = AppState()
+    state.persist = lambda: None
+    state.set_active_sports(["nba"])
+    values = {"pts": 20.0}
+
+    class Tracker:
+        def progress(self, book, games, sport=None):
+            from app.bets import evaluate
+            final = {g.id: g.state == FINAL for g in games}
+            return [evaluate(b, values.get(b.player_id), final.get(b.game_id, False))
+                    for b in book.bets if b.sport == sport]
+
+    pts = state.bets.add(Bet("nba", "n1", "pts", "Jalen Brunson", "NY", "points",
+                             "Points", OVER, 25.0))
+    und = state.bets.add(Bet("nba", "n1", "und", "Mitchell Robinson", "NY", "turnovers",
+                             "Turnovers", UNDER, 1.0))
+    values["und"] = 1.0
+    asm, bd, by_bet = MomentAssembler(), BetDetector(), {}
+    run = lambda: m._box_bets(state, Tracker(), bd, asm, [game(70, 70, 4)], by_bet,
+                              time.time(), "nba")
+    run()
+    values.update(pts=26.0, und=2.0)
+    run()
+    statuses = {p.bet.id: p.status for p in state.bet_progress}
+    check("nba/props settle through the box-score path",
+          statuses == {pts.id: HIT, und.id: BUSTED}, statuses)
+    check("nba/a hit queues a card", len(asm) > 0, "no moment queued")
+
+    # Progress pace: every point, or only past 25/50/75% of the goal.
+    from app.bet_events import PACE_KEY, PROGRESS
+    def cards(pace, steps, goal=20.0, direction=OVER):
+        book = state.bets.__class__()
+        b = book.add(Bet("nba", "n1", "p", "X", "NY", "points", "Points", direction, goal))
+        d, seen = BetDetector(), []
+        for v in steps:
+            seen += [(e.kind, e.progress.value) for e in
+                     d.detect([evaluate(b, v, False)], book, styles={PACE_KEY: pace})]
+        return seen
+    from app.bets import evaluate
+    every = cards("every", [0, 2, 4, 6, 9, 11, 16, 20])
+    miles = cards("milestones", [0, 2, 4, 6, 9, 11, 16, 20])
+    check("nba/progress every change", len(every) == 7, every)
+    check("nba/progress at milestones only",
+          [v for k, v in miles if k == PROGRESS] == [6, 11, 16] and miles[-1][0] != PROGRESS, miles)
+
+    if EMULATE:
+        raised = []
+        for g in (game(112, 108, 4), game(121, 118, 5, FINAL), game(0, 0, 0, "pre")):
+            g.away = Team("UTAH", g.away.score, name="Jazz")
+            for fn in (nba_bug.draw, final_bug.draw):
+                c = StrictCanvas()
+                try:
+                    fn(c, g)
+                except Exception as e:  # noqa: BLE001 -- reported as a failure
+                    raised.append(f"{g.state}: {type(e).__name__}: {e}")
+                if c.escaped or c.floats:
+                    raised.append(f"{g.state}: drew outside the panel or with floats")
+        check("nba/three-digit scores and UTAH draw cleanly", not raised, raised[:3])
 
 
 # -- demo -------------------------------------------------------------------
@@ -918,6 +1030,7 @@ def main():
     if not args.quick:
         check_budget()
     check_wall(quick=args.quick)
+    check_nba()
     check_assets()
 
     print()
