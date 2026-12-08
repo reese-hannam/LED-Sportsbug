@@ -130,11 +130,38 @@ class BetEvent:
         }.get(self.kind, "BET")
 
 
+# How often a bet's PROGRESS card fires, the owner's choice (Picks tab).
+# "every": each time the number moves -- right for a receiver's yards, but a
+# scorer's points move every couple of minutes all game. "milestones": only
+# when the bet passes a quarter, half or three quarters of its goal. Hits and
+# busted unders always show either way. Carried in the styles dict under
+# PACE_KEY so it reaches every place a card is made without new plumbing.
+PACE_KEY = "progress_pace"
+PACE_EVERY = "every"
+PACE_MILESTONES = "milestones"
+PACES = (PACE_EVERY, PACE_MILESTONES)
+MILESTONES = (0.25, 0.5, 0.75)
+
+
+def passes_milestone(bet: Bet, before: float | None, now: float | None) -> bool:
+    """Did the value just move past 25%, 50% or 75% of the goal?"""
+    if now is None or bet.goal <= 0:
+        return True
+    was, is_ = (before or 0.0) / bet.goal, now / bet.goal
+    return any(was < m <= is_ for m in MILESTONES)
+
+
 def _make(kind: str, bet: Bet, prog: Progress, key: str,
           styles: dict | None = None, durations: dict | None = None, **kw) -> BetEvent:
     styles = {**DEFAULT_STYLES, **(styles or {})}
     durations = {**DURATION, **(durations or {})}
     style = styles.get(kind, STYLE_FULL)
+    if (kind == PROGRESS and styles.get(PACE_KEY) == PACE_MILESTONES
+            and prog.status != BUSTED
+            and not passes_milestone(bet, kw.get("before"), prog.value)):
+        # Every caller already drops STYLE_OFF cards before sequencing and
+        # adding parlay tickets, so a skipped step leaves nothing behind.
+        style = STYLE_OFF
     return BetEvent(
         kind=kind, bet=bet, progress=prog, key=key,
         priority=PRIORITY.get(kind, 50),

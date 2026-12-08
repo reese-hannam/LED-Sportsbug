@@ -107,7 +107,7 @@ class AppState:
         self.include_finished = False
         # Team logos on the score bugs, in place of the colour spine. Per
         # sport -- see the note in render/logos.py.
-        self.show_logos: dict = {"mlb": True, "nfl": True, "cfb": False}
+        self.show_logos: dict = {"mlb": True, "nfl": True, "cfb": False, "nba": True}
         # Per sport: rotate only games involving a favourite team. Applies to
         # live and scheduled games alike -- see _blocks().
         self.favorites_only: dict = {s_: False for s_ in SPORTS}
@@ -154,6 +154,8 @@ class AppState:
         # legs to a screen. Only after full-screen cards -- see
         # bet_events.add_tickets.
         self.parlay_context = False
+        # How often bet progress cards fire -- see bet_events.PACE_KEY.
+        self.bet_progress_pace = "every"
         # Bet and parlay screens between games in the rotation. Alerts happen
         # either way; this is only whether bets also get screen time.
         self.bets_in_rotation = True
@@ -276,6 +278,7 @@ class AppState:
             "bet_styles": self.bet_styles,
             "bet_durations": self.bet_durations,
             "parlay_context": self.parlay_context,
+            "bet_progress_pace": self.bet_progress_pace,
             "bets_in_rotation": self.bets_in_rotation,
             "parlay_page_seconds": self.parlay_page_seconds,
             "lifestyle_mode": self.lifestyle_mode,
@@ -360,6 +363,8 @@ class AppState:
         self.bets.load(data)
         self.fantasy.load(data)
         self.parlay_context = bool(data.get("parlay_context", self.parlay_context))
+        if data.get("bet_progress_pace") in ("every", "milestones"):
+            self.bet_progress_pace = data["bet_progress_pace"]
         self.bets_in_rotation = bool(data.get("bets_in_rotation", self.bets_in_rotation))
         try:
             self.parlay_page_seconds = max(MIN_DURATION, min(
@@ -651,6 +656,12 @@ class AppState:
             return self._delay_buffer.age(self.broadcast_delay)
 
     # -- bet progress -------------------------------------------------------
+
+    def bet_card_styles(self) -> dict:
+        """The per-category styles, plus how often progress cards fire --
+        what every bet-card maker reads (see bet_events.PACE_KEY)."""
+        from .bet_events import PACE_KEY
+        return {**self.bet_styles, PACE_KEY: self.bet_progress_pace}
 
     def set_bet_progress(self, sport: str, progress: list) -> None:
         """Replace one sport's bet progress, leaving the other sports' alone."""
@@ -1152,6 +1163,7 @@ class AppState:
                 {"key": c, "label": B_LABEL[c]} for c in B_CATEGORIES
             ],
             "parlay_context": self.parlay_context,
+            "bet_progress_pace": self.bet_progress_pace,
             "bets_in_rotation": self.bets_in_rotation,
             "parlay_page_seconds": self.parlay_page_seconds,
             "parlay_legs_per_page": B_LEGS_PER_PAGE,

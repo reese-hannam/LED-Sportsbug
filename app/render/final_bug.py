@@ -65,9 +65,15 @@ def draw(canvas, game) -> None:
 
     # The score between the logos, the winner's number bright and the
     # loser's dimmed: who won reads from across the room without the names.
-    for team, side, cx in ((away, "away", 50), (home, "home", 78)):
+    # Basketball scores run to three digits, and three 10x20 digits are 28px:
+    # two of them overlap each other and the logos. A smaller face, pushed
+    # out toward the logos, keeps a clear gap either side of the dash.
+    # Both scores share one size, so a 99-101 final doesn't look lopsided.
+    wide = any(len(str(t.score)) > 2 for t in (away, home))
+    score_font, centres = ("7x13B", (48, 80)) if wide else ("10x20", (50, 78))
+    for team, side, cx in ((away, "away", centres[0]), (home, "home", centres[1])):
         rgb = w.WHITE if winner in (None, side) else LOST
-        bigtext.draw_centered(canvas, "10x20", str(team.score), cx, 16, rgb)
+        bigtext.draw_centered(canvas, score_font, str(team.score), cx, 16, rgb)
         # A ranking sits under its team's score, in the gap between the names.
         rank = d.get(f"rank_{side}")
         if rank:

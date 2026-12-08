@@ -40,5 +40,13 @@ if (( changed )); then
   systemctl restart systemd-journald 2>/dev/null || true
   systemctl daemon-reexec 2>/dev/null || true
 fi
+# Team logos for a sport added after this unit was built (NBA came later than
+# the rest). Only when that sport has none at all, so an update doesn't
+# re-download artwork that's already there. A failure just leaves team colours.
+if [[ ! -d "$REPO_DIR/assets/logos/nba/16" ]]; then
+  "$REPO_DIR/.venv/bin/python" "$REPO_DIR/tools/fetch_logos.py" --sport nba >/dev/null 2>&1 \
+    && echo "   downloaded NBA logos" || echo "   NBA logo download failed, team colours used"
+fi
+
 systemctl enable sportsbug >/dev/null 2>&1 || true
 echo "   system setup ok"

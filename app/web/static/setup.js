@@ -208,7 +208,7 @@ const STEP = {
     return `<h1>Your sports and teams</h1>
       <p>Turn on the sports you follow, then pick your favorite teams. Their scores get priority, and they can flash an alert when they score.</p>
       <div class="group">
-        ${['nfl', 'cfb', 'mlb'].map(sp => row(`${SPORT[sp]}<small>${(favs[sp] || []).length ? esc((favs[sp] || []).join(', ')) : 'No favorites yet'}</small>`,
+        ${['nfl', 'cfb', 'nba', 'mlb'].map(sp => row(`${SPORT[sp]}<small>${(favs[sp] || []).length ? esc((favs[sp] || []).join(', ')) : 'No favorites yet'}</small>`,
           `${active.includes(sp) ? `<button class="btn small" data-su="fav" data-sport="${sp}">Teams</button>` : ''}
            ${sw(active.includes(sp), `data-su-sport="${sp}"`)}`)).join('')}
       </div>

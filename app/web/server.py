@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from ..bets import Bet, OVER, UNDER, normalize_goal
-from ..config import SPORTS
+from ..config import SPORTS, BET_SPORTS
 from ..fantasy import FantasyPlayer, POSITIONS, DEF_PREFIX
 from ..fantasy_events import CATEGORIES, MIN_DURATION, MAX_DURATION
 from ..bet_events import (CATEGORIES as BET_CATEGORIES, LEG_HIT, PROGRESS)
@@ -83,6 +83,10 @@ class AlertPrefs(BaseModel):
 class ParlayContext(BaseModel):
     enabled: bool | None = None
     page_seconds: float | None = Field(default=None, allow_inf_nan=False)
+
+
+class ProgressPace(BaseModel):
+    pace: str = Field(max_length=16)
 
 
 class ActiveSports(BaseModel):
@@ -293,7 +297,7 @@ def create_app(state, display, queue) -> FastAPI:
 
         # College football scores like the NFL, so a test alert there should
         # read TOUCHDOWN, not the 1-point EXTRA POINT that baseball's "1 run" maps to.
-        points = 7 if game.sport in ("nfl", "cfb") else 1
+        points = 7 if game.sport in ("nfl", "cfb") else 3 if game.sport == "nba" else 1
         queue.push(Event(
             kind=SCORE,
             game_id=game.id,
@@ -341,7 +345,7 @@ def create_app(state, display, queue) -> FastAPI:
     @app.get("/api/bets/catalog")
     def bets_catalog(sport: str):
         """Stat types available for a sport, for the picker's stat dropdown."""
-        if sport not in ("mlb", "nfl"):
+        if sport not in BET_SPORTS:
             raise HTTPException(400, f"unknown sport: {sport}")
         return {"stats": stat_catalog(sport)}
 
@@ -352,7 +356,7 @@ def create_app(state, display, queue) -> FastAPI:
         Defaults to the curated common-bets list (NFL only); pass full=true
         for the "someone made an unusual bet" escape hatch to the whole roster.
         """
-        if sport not in ("mlb", "nfl"):
+        if sport not in BET_SPORTS:
             raise HTTPException(400, f"unknown sport: {sport}")
         if not team.strip() or len(team) > _SHORT:
             raise HTTPException(400, "pick a team")
@@ -366,7 +370,7 @@ def create_app(state, display, queue) -> FastAPI:
     def add_bet(b: NewBet):
         if b.direction not in (OVER, UNDER):
             raise HTTPException(400, "direction must be 'over' or 'under'")
-        if b.sport not in ("mlb", "nfl"):
+        if b.sport not in BET_SPORTS:
             raise HTTPException(400, f"unknown sport: {b.sport}")
 
         catalog = {s["key"]: s for s in stat_catalog(b.sport)}
@@ -582,6 +586,15 @@ def create_app(state, display, queue) -> FastAPI:
         state.persist()
         return {"ok": True, "parlay_context": state.parlay_context,
                 "parlay_page_seconds": state.parlay_page_seconds}
+
+    @app.post("/api/bets/progress-pace")
+    def set_progress_pace(p: ProgressPace):
+        """Every change, or only at 25/50/75% of the goal."""
+        if p.pace not in ("every", "milestones"):
+            raise HTTPException(400, "pace must be 'every' or 'milestones'")
+        state.bet_progress_pace = p.pace
+        state.persist()
+        return {"ok": True, "bet_progress_pace": state.bet_progress_pace}
 
     @app.post("/api/bets/alert-test")
     def test_bet_alert(category: str = "bet_hit"):

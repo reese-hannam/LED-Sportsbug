@@ -1,4 +1,4 @@
-"""Static roster tables for MLB and NFL teams, keyed by the same abbreviation
+"""Static roster tables for MLB, NFL and NBA teams, keyed by the same abbreviation
 used in colors.py, for rendering a "pick your favorite teams" grid.
 """
 
@@ -72,7 +72,42 @@ NFL_TEAMS = [
     {"abbrev": "WSH", "name": "Commanders", "location": "Washington", "group": "NFC East"},
 ]
 
-_BY_SPORT = {"mlb": MLB_TEAMS, "nfl": NFL_TEAMS}
+# Abbreviations are ESPN's exactly (GS, NY, SA, NO, UTAH, WSH), because ESPN's
+# scoreboard is where NBA games come from -- they are NOT the NFL-style GSW/NYK.
+NBA_TEAMS = [
+    {"abbrev": "ATL", "name": "Hawks", "location": "Atlanta", "group": "Eastern Conference - Southeast"},
+    {"abbrev": "BOS", "name": "Celtics", "location": "Boston", "group": "Eastern Conference - Atlantic"},
+    {"abbrev": "BKN", "name": "Nets", "location": "Brooklyn", "group": "Eastern Conference - Atlantic"},
+    {"abbrev": "CHA", "name": "Hornets", "location": "Charlotte", "group": "Eastern Conference - Southeast"},
+    {"abbrev": "CHI", "name": "Bulls", "location": "Chicago", "group": "Eastern Conference - Central"},
+    {"abbrev": "CLE", "name": "Cavaliers", "location": "Cleveland", "group": "Eastern Conference - Central"},
+    {"abbrev": "DAL", "name": "Mavericks", "location": "Dallas", "group": "Western Conference - Southwest"},
+    {"abbrev": "DEN", "name": "Nuggets", "location": "Denver", "group": "Western Conference - Northwest"},
+    {"abbrev": "DET", "name": "Pistons", "location": "Detroit", "group": "Eastern Conference - Central"},
+    {"abbrev": "GS", "name": "Warriors", "location": "Golden State", "group": "Western Conference - Pacific"},
+    {"abbrev": "HOU", "name": "Rockets", "location": "Houston", "group": "Western Conference - Southwest"},
+    {"abbrev": "IND", "name": "Pacers", "location": "Indiana", "group": "Eastern Conference - Central"},
+    {"abbrev": "LAC", "name": "Clippers", "location": "Los Angeles", "group": "Western Conference - Pacific"},
+    {"abbrev": "LAL", "name": "Lakers", "location": "Los Angeles", "group": "Western Conference - Pacific"},
+    {"abbrev": "MEM", "name": "Grizzlies", "location": "Memphis", "group": "Western Conference - Southwest"},
+    {"abbrev": "MIA", "name": "Heat", "location": "Miami", "group": "Eastern Conference - Southeast"},
+    {"abbrev": "MIL", "name": "Bucks", "location": "Milwaukee", "group": "Eastern Conference - Central"},
+    {"abbrev": "MIN", "name": "Timberwolves", "location": "Minnesota", "group": "Western Conference - Northwest"},
+    {"abbrev": "NO", "name": "Pelicans", "location": "New Orleans", "group": "Western Conference - Southwest"},
+    {"abbrev": "NY", "name": "Knicks", "location": "New York", "group": "Eastern Conference - Atlantic"},
+    {"abbrev": "OKC", "name": "Thunder", "location": "Oklahoma City", "group": "Western Conference - Northwest"},
+    {"abbrev": "ORL", "name": "Magic", "location": "Orlando", "group": "Eastern Conference - Southeast"},
+    {"abbrev": "PHI", "name": "76ers", "location": "Philadelphia", "group": "Eastern Conference - Atlantic"},
+    {"abbrev": "PHX", "name": "Suns", "location": "Phoenix", "group": "Western Conference - Pacific"},
+    {"abbrev": "POR", "name": "Trail Blazers", "location": "Portland", "group": "Western Conference - Northwest"},
+    {"abbrev": "SAC", "name": "Kings", "location": "Sacramento", "group": "Western Conference - Pacific"},
+    {"abbrev": "SA", "name": "Spurs", "location": "San Antonio", "group": "Western Conference - Southwest"},
+    {"abbrev": "TOR", "name": "Raptors", "location": "Toronto", "group": "Eastern Conference - Atlantic"},
+    {"abbrev": "UTAH", "name": "Jazz", "location": "Utah", "group": "Western Conference - Northwest"},
+    {"abbrev": "WSH", "name": "Wizards", "location": "Washington", "group": "Eastern Conference - Southeast"},
+]
+
+_BY_SPORT = {"mlb": MLB_TEAMS, "nfl": NFL_TEAMS, "nba": NBA_TEAMS}
 
 
 def teams(sport: str) -> list[dict]:
