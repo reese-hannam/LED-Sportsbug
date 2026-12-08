@@ -212,6 +212,11 @@ def create_app(state, display, queue) -> FastAPI:
         return JSONResponse({"detail": "Something went wrong on the SportsBug. Try again."},
                             status_code=500)
 
+    # The page, its script and the state it polls are text, and shrink about
+    # 4x. Level 5 keeps the Pi's CPU cost near nothing for that saving.
+    from starlette.middleware.gzip import GZipMiddleware
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
     @app.middleware("http")
     async def body_limit(request: Request, call_next):
         # Nothing the page sends is more than a few KB.

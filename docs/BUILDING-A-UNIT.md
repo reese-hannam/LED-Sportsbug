@@ -77,7 +77,8 @@ The script refuses to power off if any Wi-Fi network or password is still saved 
 
 - Put cardboard or foam over the LED face. The panels scratch easily.
 - Take off the stand feet and wrap them separately.
-- Include the power supply and a printed copy of [SETUP-GUIDE.md](SETUP-GUIDE.md).
+- Connect the power supply inside before screwing the back plate on, and wrap the connection with electrical tape so it can't work loose in shipping. The customer only plugs it into the wall.
+- Include a printed copy of the setup guide (`docs/SportsBug Setup Guide.pdf`).
 - Mark the box fragile.
 
 ## Releasing an update

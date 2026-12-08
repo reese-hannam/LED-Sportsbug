@@ -31,6 +31,9 @@ from .sources.base import Game, FINAL, PRE, sort_games
 from .sources.replay import list_recordings
 from .sources.teams import teams as team_roster
 
+# Sports scheduled in weeks rather than days -- see rotation().
+WEEKLY_SPORTS = ("nfl", "cfb")
+
 
 def _logo_counts() -> dict:
     """How much artwork is actually on disk, so the UI can say so rather than
@@ -615,11 +618,9 @@ class AppState:
                 continue
             with self._lock:
                 games = list(self._recap_games.get(sport, []))
-            if self.favorites_only.get(sport):
-                games = [g for g in games if self.is_favorite_game(g)]
-            elif sport == "cfb":
+            if sport == "cfb":
                 games = self._cfb_narrow(games)
-            out.extend(games)
+            out.extend(self._focus(sport, games))
         return out
 
     def set_error(self, msg: str) -> None:
@@ -697,34 +698,29 @@ class AppState:
     def _blocks(self) -> list[list[Game]]:
         """Each active sport's games, in selection order, already narrowed.
 
-        The single place every "which games" rule is applied, so the panel and
-        the control center cannot disagree about what's in play -- they did
-        once, and the list showing all 99 college games while the panel rotated
-        25 made it look like favourites weren't surviving the filter.
+        The single place the college category filter is applied, so the panel
+        and the control center cannot disagree about what's in play -- they
+        did once, and the list showing all 99 college games while the panel
+        rotated 25 made it look like favourites weren't surviving the filter.
 
-        Two rules, per sport:
-
-          * `favorites_only` cuts the sport to games involving a favourite. It
-            supersedes the college category filter rather than combining with
-            it -- "only my teams" is already the narrowest thing you can ask
-            for, and intersecting it with a conference could only ever remove
-            teams you explicitly picked.
-          * otherwise college narrows by the selected categories.
-
-        With `favorites_only` on and NO favourites set for that sport, the
-        sport contributes nothing. That reads as harsh, but the alternative --
-        quietly showing everything -- makes the switch look broken, and the
-        control center says so next to the toggle.
+        The favourite-team focus is NOT applied here: it depends on what's
+        live, so it belongs to rotation() (see _focus).
         """
         out = []
         for sport in self.active_sports:
             games = [g for g in self.games if g.sport == sport]
-            if self.favorites_only.get(sport):
-                games = [g for g in games if self.is_favorite_game(g)]
-            elif sport == "cfb":
+            if sport == "cfb":
                 games = self._cfb_narrow(games)
             out.append(games)
         return out
+
+    def _focus(self, sport: str, games: list[Game]) -> list[Game]:
+        """With "only my teams" on for this sport: just the favourites' games,
+        when there are any. A favourite with nothing on that list (a bye week,
+        an off day) leaves the list alone rather than blanking the sport."""
+        if not self.favorites_only.get(sport):
+            return games
+        return [g for g in games if self.is_favorite_game(g)] or games
 
     def visible_games(self) -> list[Game]:
         """Every game the panel could show -- what the control center lists.
@@ -747,50 +743,62 @@ class AppState:
         top 50 / conferences) -- a full FBS Saturday is ~99 games, useless to
         rotate through. Favourite teams always survive that filter.
 
-        When nothing anywhere is live, `schedule_mode` cycles each sport's
-        UPCOMING games instead -- today's slate for baseball, the week's
-        schedule for football -- rather than leaving the panel idle.
+        "Only my teams" (`favorites_only`, per sport): while a favourite is
+        live, the panel rotates ONLY the favourites that are live, every other
+        game drops out. Otherwise that sport's scores and schedule narrow to
+        the favourites' games (see _focus).
 
-        `schedule_with_live` widens that to the case where something IS live,
-        and it is per SPORT: the live games come first within their sport, then
-        that sport's upcoming ones, but only for the sports it is switched on
-        for. That split is the point -- with two baseball games on you may want
-        those two plus the NFL's week ahead, and specifically NOT the rest of
-        today's baseball.
+        When nothing anywhere is live, each sport shows its scores, then what's
+        coming up (`schedule_mode`, "Upcoming games"):
 
-        Off everywhere by default, because the usual reason this is on a wall
+          * Football works in weeks. Until the week's last game is over, its
+            finals so far are the scores (Sunday's results on a Monday with a
+            night game still to come). Once it's over the source moves on to
+            next week, and the week that just finished shows only with
+            "Last week's results" (`recap`) on.
+          * Baseball and basketball work in days: today's finals drop out
+            once there's a schedule to show, and `recap` adds yesterday's.
+
+        `schedule_with_live` keeps a sport's upcoming games in the rotation
+        while something IS live, per SPORT: the two baseball games that are on
+        plus the NFL's week ahead, and specifically NOT the rest of today's
+        baseball. Off by default, because the usual reason this is on a wall
         during a game is to watch THAT game.
         """
         blocks = self._blocks()
+        sports = self.active_sports
         everything = [g for b in blocks for g in b]
         if self.include_finished:
-            return everything
+            return [g for sport, b in zip(sports, blocks) for g in self._focus(sport, b)]
 
         live = [g for b in blocks for g in b if g.is_live]
         if live:
+            mine = [g for sport, b in zip(sports, blocks) if self.favorites_only.get(sport)
+                    for g in b if g.is_live and self.is_favorite_game(g)]
+            if mine:
+                return mine
             # Per block, not live-then-everything-upcoming: keeping each
             # sport's live and scheduled games together is what stops the
-            # rotation flipping league every ten seconds. And per SPORT,
-            # because "the two baseball games that are on, plus the NFL
-            # schedule" is a different ask from "everything upcoming" -- you
-            # are watching one league and browsing another.
+            # rotation flipping league every ten seconds.
             out = []
-            for sport, b in zip(self.active_sports, blocks):
+            for sport, b in zip(sports, blocks):
                 out += [g for g in b if g.is_live]
                 if self.schedule_with_live.get(sport):
-                    out += [g for g in b if g.state == PRE]
+                    out += self._focus(sport, [g for g in b if g.state == PRE])
             return out or live
 
-        # Nothing live. Sport by sport: last week's results (if asked for),
-        # then what's coming up. Games that finished this week drop out --
-        # yesterday's final is not a schedule. If that leaves nothing, fall
-        # back to the full slate so the panel still has something to draw.
+        # Nothing live. If that leaves nothing at all, fall back to the full
+        # slate so the panel still has something to draw.
         recap = self.recap_games()
         out = []
-        for sport, b in zip(self.active_sports, blocks):
-            out += [g for g in recap if g.sport == sport]
+        for sport, b in zip(sports, blocks):
+            finals = [g for g in b if g.state == FINAL]
+            if sport in WEEKLY_SPORTS and finals:
+                out += self._focus(sport, finals)
+            else:
+                out += [g for g in recap if g.sport == sport]
             if self.schedule_mode:
-                out += [g for g in b if g.state == PRE]
+                out += self._focus(sport, [g for g in b if g.state == PRE])
         return out or everything
 
     def pinned(self) -> Game | None:

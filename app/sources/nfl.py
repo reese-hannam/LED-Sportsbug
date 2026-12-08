@@ -6,6 +6,9 @@ Verified against 2026 preseason: ESPN carries full play-by-play, down/distance a
 player box scores for preseason exactly as it does for the regular season.
 """
 
+import time
+from datetime import datetime, timezone
+
 import requests
 
 from .base import (Game, Team, Source, PRE, LIVE, FINAL, parse_odds, get_json,
@@ -41,29 +44,9 @@ def _period(status: dict) -> str:
     return {1: "1ST", 2: "2ND", 3: "3RD", 4: "4TH"}.get(p, f"OT{p - 4}")
 
 
-def _previous_week(data: dict):
-    """(season year, season type, week) of the week before the one this bare
-    scoreboard shows, or None if there isn't one worth showing.
-
-    Read from ESPN's own calendar (leagues[0].calendar), because "week - 1"
-    is wrong at every boundary a customer will hit: Wild Card weekend is
-    postseason week 1 (the week before it is regular-season week 18, not
-    "week 0"); NFL postseason week 4 is the Pro Bowl in some seasons, which is
-    no recap of anything; and college football's playoff is "week 999" after
-    the bowls' week 1. The off-season (type 4) and the first week of the
-    preseason and of the regular season have no recap. The season YEAR
-    is ESPN's, not the calendar's, so January playoffs still ask for last
-    year's season.
-    """
-    events = data.get("events") or []
-    season = data.get("season") or (events[0].get("season") if events
-                                    and isinstance(events[0], dict) else None) or {}
-    year = to_int(season.get("year"), 0)
-    stype = to_int(season.get("type"), 0)
-    week = to_int((data.get("week") or {}).get("number"), 0)
-    if not (year and stype in (1, 2, 3) and week):
-        return None
-
+def _calendar(data: dict) -> list:
+    """ESPN's week order for this season: [(season type, week), ...], with
+    the Pro Bowl left out (it is no one's "last week" or "next week")."""
     order = []
     leagues = data.get("leagues") or [{}]
     calendar = (leagues[0] if isinstance(leagues[0], dict) else {}).get("calendar") or []
@@ -81,7 +64,37 @@ def _previous_week(data: dict):
             w = to_int(entry.get("value"), 0)
             if w:
                 order.append((t, w))
+    return order
 
+
+def _season_week(data: dict):
+    """(season year, season type, week) this bare scoreboard is showing."""
+    events = data.get("events") or []
+    season = data.get("season") or (events[0].get("season") if events
+                                    and isinstance(events[0], dict) else None) or {}
+    return (to_int(season.get("year"), 0), to_int(season.get("type"), 0),
+            to_int((data.get("week") or {}).get("number"), 0))
+
+
+def _previous_week(data: dict):
+    """(season year, season type, week) of the week before the one this bare
+    scoreboard shows, or None if there isn't one worth showing.
+
+    Read from ESPN's own calendar (leagues[0].calendar), because "week - 1"
+    is wrong at every boundary a customer will hit: Wild Card weekend is
+    postseason week 1 (the week before it is regular-season week 18, not
+    "week 0"); NFL postseason week 4 is the Pro Bowl in some seasons, which is
+    no recap of anything; and college football's playoff is "week 999" after
+    the bowls' week 1. The off-season (type 4) and the first week of the
+    preseason and of the regular season have no recap. The season YEAR
+    is ESPN's, not the calendar's, so January playoffs still ask for last
+    year's season.
+    """
+    year, stype, week = _season_week(data)
+    if not (year and stype in (1, 2, 3) and week):
+        return None
+
+    order = _calendar(data)
     if (stype, week) in order:
         i = order.index((stype, week))
         if i == 0:
@@ -109,6 +122,108 @@ def _week_before(session, url, base: dict) -> list:
     return data.get("events") or []
 
 
+# Once the week's last game ends, how long its finals stay up before the
+# panel moves on to next week. Long enough for the final-score alert, bet
+# settlement and a five-minute broadcast delay to all play out first.
+ROLL_GRACE_SECONDS = 15 * 60
+# While rolled, the finished week can't change, so it's re-read this rarely.
+FINISHED_RECHECK_SECONDS = 300
+
+
+def _next_week(data: dict):
+    """(season year, season type, week) of the week after this one, from
+    ESPN's calendar, or None at the end of the season (or with no calendar:
+    guessing "week + 1" past the last week would fetch nothing useful)."""
+    year, stype, week = _season_week(data)
+    order = _calendar(data)
+    if not (year and (stype, week) in order):
+        return None
+    i = order.index((stype, week))
+    return (year, *order[i + 1]) if i + 1 < len(order) else None
+
+
+def _week_over(events: list) -> bool:
+    """Every game of the week has been played (or called off). A postponed
+    game reads "post" too, and must not hold the whole week back."""
+    seen = False
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        if ((e.get("status") or {}).get("type") or {}).get("state") != "post":
+            return False
+        seen = True
+    return seen
+
+
+def _last_kickoff(events: list) -> float:
+    latest = 0.0
+    for e in events:
+        try:
+            when = datetime.fromisoformat(str(e.get("date", "")).replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        latest = max(latest, when.timestamp())
+    return latest
+
+
+class WeekRoller:
+    """Moves a football scoreboard on to next week as soon as this week is over.
+
+    ESPN's bare scoreboard keeps showing a finished week until its calendar
+    week ends -- Wednesday morning for the NFL -- so Monday night's final
+    would otherwise sit up for a day and a half before next week's matchups
+    appeared. Once every game is over (plus a grace period), this fetches the
+    next week from ESPN's calendar instead, and the week that just finished
+    becomes "last week" for the recap.
+
+    Shared with college football, which has the same ESPN shape.
+    """
+
+    def __init__(self, session, url: str, base: dict):
+        self._session, self._url, self._base = session, url, base
+        self._over_since: float | None = None
+        self._finished: dict | None = None   # the week just played, once rolled
+        self._finished_at = 0.0
+
+    @property
+    def rolled(self) -> bool:
+        return self._finished is not None
+
+    def events(self) -> list:
+        now = time.time()
+        if self._finished is not None and now - self._finished_at < FINISHED_RECHECK_SECONDS:
+            data = self._finished
+        else:
+            data = get_json(self._session, self._url, self._base)
+        events = data.get("events") or []
+        if not _week_over(events):
+            self._over_since, self._finished = None, None
+            return events
+        if self._over_since is None:
+            # A restart long after the last game shouldn't wait out the grace
+            # again: the week is plainly done.
+            long_done = now - _last_kickoff(events) > 6 * 3600
+            self._over_since = now - (ROLL_GRACE_SECONDS if long_done else 0)
+        nxt = _next_week(data)
+        if nxt is None or now - self._over_since < ROLL_GRACE_SECONDS:
+            return events
+        year, stype, week = nxt
+        upcoming = get_json(self._session, self._url,
+                            {**self._base, "dates": year, "seasontype": stype, "week": week})
+        if data is not self._finished:
+            self._finished, self._finished_at = data, now
+        return upcoming.get("events") or []
+
+    def previous(self) -> list:
+        """Last week's events: the week just finished once rolled, otherwise
+        the week before the one ESPN calls current."""
+        if self._finished is not None:
+            return self._finished.get("events") or []
+        return _week_before(self._session, self._url, self._base)
+
+
 class NFLSource(Source):
     sport = "nfl"
     poll_interval = 12.0
@@ -118,6 +233,13 @@ class NFLSource(Source):
         self.year = year
         self.week = week
         self._session = requests.Session()
+        self._weeks = WeekRoller(self._session, SCOREBOARD, {})
+
+    @property
+    def rolled(self) -> bool:
+        """Showing next week because this one is over -- the poller refreshes
+        "last week" when this changes."""
+        return self._weeks.rolled
 
     def fetch(self) -> list[Game]:
         params = {}
@@ -128,12 +250,13 @@ class NFLSource(Source):
                 params["week"] = self.week
 
         try:
-            data = get_json(self._session, SCOREBOARD, params)
+            events = (get_json(self._session, SCOREBOARD, params).get("events") if params
+                      else self._weeks.events())
         except (requests.RequestException, ValueError):
             self._polled(False)
             raise
         self._polled(True)
-        return parse_each(data.get("events"), self._parse)
+        return parse_each(events, self._parse)
 
     def previous_week(self) -> list[Game]:
         """Last week's games: the week before whatever ESPN calls current.
@@ -143,8 +266,10 @@ class NFLSource(Source):
         season has no week before it in the same season type, so that's empty
         rather than a guess at last season -- except that ESPN's calendar is
         followed across season types, so Wild Card weekend recaps week 18.
+        Once the week is over and the panel has moved on, it is the week that
+        just finished.
         """
-        return parse_each(_week_before(self._session, SCOREBOARD, {}), self._parse)
+        return parse_each(self._weeks.previous(), self._parse)
 
     def _parse(self, e: dict) -> Game:
         comp = e["competitions"][0]

@@ -1091,36 +1091,34 @@ function renderSports(s) {
     <h2>Favorite teams</h2>
     <div class="group">${sports.map(sp => {
       const favs = (s.all_favorites || {})[sp] || [];
-      const only = (s.favorites_only || {})[sp];
-      return navRow(`${SPORT[sp]}${only ? '<small>Only these teams are shown</small>' : ''}`,
+      return navRow(SPORT[sp],
         favs.length ? esc(favs.slice(0, 3).join(', ') + (favs.length > 3 ? ` +${favs.length - 3}` : '')) : 'None',
         `data-act="favs" data-sport="${sp}"`);
-    }).join('')}</div>
+    }).join('')}
+      <div class="row stack"><div class="top"><span>Only my teams<small class="muted" style="display:block;font-size:13px">When one of your teams is playing, the panel shows just that game. Otherwise scores and upcoming games show only your teams.</small></span></div>
+        <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="favorites_only" data-sport="${sp}"
+          aria-pressed="${!!(s.favorites_only || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
+    </div>
     <p class="foot">Favorites get scoring alerts. NBA alerts when a team takes the lead in the 4th quarter or overtime.</p>
 
     <h2>When nothing is live</h2>
     <div class="group">
-      ${row('This week’s games<small>Upcoming games, with kickoff and the spread</small>', sw(s.schedule_mode, 'data-ch="schedule"'))}
-      <div class="row stack"><div class="top"><span>Last week’s scores<small class="muted" style="display:block;font-size:13px">Finals first, then this week’s games${s.sports.includes('mlb') || s.sports.includes('nba') ? '. Baseball and basketball show yesterday’s.' : ''}</small></span></div>
+      ${row('Upcoming games<small>What’s on next, with start times and the spread</small>', sw(s.schedule_mode, 'data-ch="schedule"'))}
+      <div class="row stack"><div class="top"><span>Last week’s results<small class="muted" style="display:block;font-size:13px">Football keeps showing this week’s scores until its last game ends, then moves to next week. Turn this on to keep showing the finished week’s scores too.${s.sports.includes('mlb') || s.sports.includes('nba') ? ' Baseball and basketball show yesterday’s.' : ''}</small></span></div>
         <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="recap" data-sport="${sp}"
           aria-pressed="${!!(s.recap || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
-      <div class="row stack"><div class="top"><span>Keep showing the schedule during live games</span></div>
+      <div class="row stack"><div class="top"><span>Keep showing upcoming games during live games</span></div>
         <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="schedule_with_live" data-sport="${sp}"
           aria-pressed="${!!(s.schedule_with_live || {})[sp]}">${SPORT_SHORT[sp]}</button>`).join('')}</div></div>
     </div>
 
-    <h2>How games look</h2>
+    <h2>How upcoming games look</h2>
     <div class="group"><div class="row stack">
       <div class="looks">${s.schedule_looks.map(l => `
         <button class="look" data-act="set" data-key="schedule_look" data-val="${l.key}" aria-pressed="${l.key === s.schedule_look}">
           <div class="bezel small"><canvas data-src="/static/looks/${l.key}.png"></canvas></div>
           <div class="nm">${esc(l.label)}<small>${l.key === 'rows' ? 'Like a schedule' : 'Logos face off'}</small></div>
         </button>`).join('')}</div>
-      <p class="foot" style="margin:12px 2px 4px">Upcoming games use the look you pick. Live games and finals have their own:</p>
-      <div class="looks">
-        <div class="look"><div class="bezel small"><canvas data-src="/static/looks/live.png"></canvas></div><div class="nm">Live</div></div>
-        <div class="look"><div class="bezel small"><canvas data-src="/static/looks/final.png"></canvas></div><div class="nm">Final</div></div>
-      </div>
     </div></div>
 
     <h2>Display</h2>
@@ -1177,7 +1175,6 @@ async function favSheet(sport) {
   const draw = () => {
     const favs = (S.all_favorites || {})[sport] || [];
     $('#fv', sh.body).innerHTML = `
-      <div class="group">${row('Only show games with these teams', sw((S.favorites_only || {})[sport], `data-fo="${sport}"`))}</div>
       ${groups.map(([g, ts]) => {
         const chips = `<div class="chips" style="padding:10px 16px 14px">${ts.map(t =>
           `<button class="chip" data-fav="${esc(t.abbrev)}" aria-pressed="${favs.includes(t.abbrev)}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`;
@@ -1192,12 +1189,6 @@ async function favSheet(sport) {
     if (b) { b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
              await act(POST(`/api/favorite/${sport}/${encodeURIComponent(b.dataset.fav)}`)); draw(); }
     if (e.target.closest('[data-clear]')) { await act(POST(`/api/favorites/${sport}/clear`)); draw(); }
-  });
-  sh.body.addEventListener('change', async e => {
-    if (e.target.dataset.fo) {
-      await save({favorites_only: {...S.favorites_only, [sport]: e.target.checked}});
-      draw();
-    }
   });
   draw();
 }
@@ -1747,8 +1738,14 @@ function render(force) {
 
 let offline = false;
 let stateSeq = 0, appliedSeq = 0;
+// How many state requests are still waiting on the panel. The timed refresh
+// below skips a turn while one is out: on a busy Pi a slow answer used to
+// have the next two queued behind it, each making the others slower.
+let inFlight = 0;
+
 async function refresh() {
   const mine = ++stateSeq;
+  inFlight++;
   // A phone that loses the panel (it's restarting, or the phone changed
   // networks) can sit on a request for a minute; give up well before that.
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -1766,6 +1763,7 @@ async function refresh() {
     if (!offline) { offline = true; toast("Can't reach the SportsBug. Is this phone on the same Wi-Fi?"); }
   } finally {
     clearTimeout(timer);
+    inFlight--;
   }
 }
 
@@ -1773,5 +1771,5 @@ applyTheme();
 try { const t = localStorage.getItem('sportsbug.v2.tab'); if (t) tab = t; } catch (e) { /* private mode */ }
 setTab(['now', 'wall', 'sports', 'picks', 'settings'].includes(tab) ? tab : 'now');
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 2000);
+setInterval(() => { if (!document.hidden && !inFlight) refresh(); }, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

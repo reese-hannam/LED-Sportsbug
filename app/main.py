@@ -41,6 +41,12 @@ from .render import widgets as w
 from .wall import render as wall_render
 
 FRAME_SECONDS = 1 / 30
+# When nothing on the panel is moving -- no alert, no setup screen -- the loop
+# checks this often whether anything changed, and only draws when it did.
+# Drawing 30 frames a second of a scoreboard that changes once every few
+# seconds kept a Pi Zero's Python busy enough that the control center waited
+# up to three seconds for a turn to answer the phone.
+IDLE_CHECK_SECONDS = 0.2
 WEATHER_POLL_SECONDS = 900
 # After a failed fetch, try again soon rather than sitting on a stale reading
 # for the full quarter of an hour.
@@ -522,6 +528,7 @@ def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Eve
     wall_sources: dict[str, object] = {}
     next_wall_poll: dict[str, float] = {}
     next_recap_poll: dict[str, float] = {}
+    week_rolled: dict[str, bool] = {}
     recap_generation = -1
     # One throttle per sport: a dead NFL feed mustn't hide a new MLB failure.
     throttles: dict[str, _Throttle] = {}
@@ -608,6 +615,13 @@ def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Eve
                 continue
             try:
                 games = source.fetch()
+                # Football moved on to next week (or ESPN caught up): "last
+                # week" is now a different week, so fetch it on the next pass
+                # rather than up to fifteen minutes later.
+                rolled = getattr(source, "rolled", False)
+                if week_rolled.get(sport, rolled) != rolled:
+                    next_recap_poll.pop(sport, None)
+                week_rolled[sport] = rolled
 
                 # The batter line needs a per-game call, so only enrich what's
                 # actually on the panel rather than the whole slate. Look a
@@ -677,6 +691,31 @@ def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Eve
                 queue.push_moment(m)
 
         stop.wait(0.25)
+
+
+def _idle_sleep(started: float) -> None:
+    """Wait for the next idle check -- and wake just after the next whole
+    second too, so a clock's seconds tick evenly instead of up to a fifth of
+    a second late."""
+    spare = min(IDLE_CHECK_SECONDS - (time.monotonic() - started),
+                1.0 - time.time() % 1.0 + 0.01)
+    if spare > 0:
+        time.sleep(spare)
+
+
+def _idle_key(screen, state) -> tuple:
+    """What a still screen's picture depends on. The same key twice means the
+    panel would draw the same picture, so the frame is skipped.
+
+    The screen's payload is compared by identity: a new poll, a new bet page
+    or an edited face is a new object. The whole second covers everything
+    that changes with time (clocks, countdowns, "starts in") and is the
+    backstop for a setting changed in place: it shows within a second.
+    """
+    return (screen[0] if screen else None,
+            id(screen[2]) if screen else None,
+            int(time.time()),
+            state.brightness)
 
 
 def serve(state: AppState, display: dict, queue: AlertQueue, port: int, stop: threading.Event):
@@ -829,6 +868,10 @@ def main():
     control_host = mdns_host()
     # A screen that raises is skipped, not fatal -- see the except below.
     render_errors = _Throttle(30.0)
+    # What the last idle frame showed, and whether the last frame was an
+    # animated one -- see _idle_key().
+    last_key = None
+    animating = True
 
     try:
         while True:
@@ -951,6 +994,16 @@ def main():
                         "pending": queue.pending_count,
                     }
 
+                # Nothing moved since the last drawing: leave it on the panel.
+                # The matrix keeps showing the last frame by itself.
+                key = None if (active is not None or screen and screen[0] == "wall-preview") \
+                    else _idle_key(screen, state)
+                if key is not None and key == last_key and not animating:
+                    _idle_sleep(now)
+                    continue
+                last_key = key
+                animating = key is None
+
                 # Draw the normal screen first when an overlay strip needs it
                 # underneath. A full-screen card skips it -- see just below.
                 canvas.Clear()
@@ -959,6 +1012,7 @@ def main():
                 # the panel can do is say how to fix it.
                 if setup_screen.draw(canvas, state.network, now - started_at, control_host):
                     canvas = matrix.SwapOnVSync(canvas)
+                    animating = True   # its hint animates
                     time.sleep(max(0.0, FRAME_SECONDS - (time.monotonic() - now)))
                     continue
                 if active is not None and not active_overlay:
@@ -1037,9 +1091,12 @@ def main():
             # millisecond, but on a Pi doing 10ms of work that's 23fps, and
             # the clock's seconds visibly stutter. Also what keeps a screen
             # that fails every frame from spinning a core.
-            spare = FRAME_SECONDS - (time.monotonic() - now)
-            if spare > 0:
-                time.sleep(spare)
+            if animating:
+                spare = FRAME_SECONDS - (time.monotonic() - now)
+                if spare > 0:
+                    time.sleep(spare)
+            else:
+                _idle_sleep(now)
     except KeyboardInterrupt:
         print("\nstopping")
     finally:

@@ -1123,6 +1123,141 @@ def check_assets():
           ", ".join(f"{k} {v}" for k, v in counts.items()))
 
 
+# -- idle frames ------------------------------------------------------------
+
+def check_idle():
+    """A still screen is drawn once, not 30 times a second -- see
+    main._idle_key. What changes the picture must change the key."""
+    section("IDLE FRAMES")
+    from unittest import mock
+    from app import main as m
+    st = AppState()
+    g1, g2 = object(), object()
+    with mock.patch("time.time", return_value=1000.2):
+        a = m._idle_key(("game:1", "game", g1), st)
+        same = m._idle_key(("game:1", "game", g1), st)
+        polled = m._idle_key(("game:1", "game", g2), st)
+        other = m._idle_key(("game:2", "game", g1), st)
+    with mock.patch("time.time", return_value=1001.0):
+        later = m._idle_key(("game:1", "game", g1), st)
+    check("idle/an unchanged screen is skipped", a == same, "")
+    check("idle/new data, another screen or a new second redraws",
+          len({a, polled, other, later}) == 4, "")
+    st.brightness = st.brightness - 1 if st.brightness > 1 else 2
+    with mock.patch("time.time", return_value=1000.2):
+        check("idle/a brightness change redraws",
+              m._idle_key(("game:1", "game", g1), st) != a, "")
+
+
+# -- weeks and rotation -----------------------------------------------------
+
+def check_weeks():
+    """Football moves on to next week once its last game is over, and the
+    rotation's scores / upcoming / "only my teams" rules."""
+    section("WEEKS AND ROTATION")
+    from unittest import mock
+    from app.sources import nfl
+    from app.sources.base import Game, Team, PRE, LIVE, FINAL
+
+    cal = [{"value": 2, "entries": [{"value": w, "label": f"Week {w}"} for w in (12, 13, 14)]}]
+
+    def board(week, states, kick="2026-12-08T01:15Z"):
+        return {"season": {"year": 2026, "type": 2}, "week": {"number": week},
+                "leagues": [{"calendar": cal}],
+                "events": [{"id": f"{week}-{i}", "date": kick,
+                            "status": {"type": {"state": st}}} for i, st in enumerate(states)]}
+
+    asked = []
+
+    def fake(boards):
+        def get(session, url, params):
+            asked.append(dict(params))
+            return boards(params)
+        return get
+
+    current = {"data": board(13, ["post", "in"])}
+    with mock.patch.object(nfl, "get_json", fake(
+            lambda p: board(p["week"], ["pre"]) if "week" in p else current["data"])):
+        roller = nfl.WeekRoller(None, "u", {})
+        with mock.patch("time.time", return_value=1_796_700_000):   # MNF still on
+            ev = roller.events()
+        check("weeks/a game still on keeps this week", len(ev) == 2 and not roller.rolled, "")
+        current["data"] = board(13, ["post", "post"], kick="2026-12-08T01:15Z")
+        t_end = 1_796_706_000                                        # just after the final
+        with mock.patch("time.time", return_value=t_end):
+            ev = roller.events()
+        check("weeks/the final stays up through the grace period",
+              not roller.rolled and ev[0]["id"].startswith("13-"), "")
+        with mock.patch("time.time", return_value=t_end + nfl.ROLL_GRACE_SECONDS + 1):
+            ev = roller.events()
+        check("weeks/then next week's matchups", roller.rolled and ev[0]["id"].startswith("14-"),
+              str([e["id"] for e in ev]))
+        check("weeks/last week is the week that just finished",
+              [e["id"] for e in roller.previous()] == ["13-0", "13-1"], "")
+        current["data"] = board(14, ["pre"])
+        with mock.patch("time.time", return_value=t_end + 10**6):
+            roller._finished_at = 0
+            roller.events()
+        check("weeks/ESPN catching up ends the roll", not roller.rolled, "")
+    late = board(13, ["post"], kick="2026-12-01T01:15Z")
+    with mock.patch.object(nfl, "get_json", fake(
+            lambda p: board(p["week"], ["pre"]) if "week" in p else late)):
+        roller = nfl.WeekRoller(None, "u", {})
+        with mock.patch("time.time", return_value=1_796_706_000):
+            roller.events()
+        check("weeks/a restart long after the week rolls at once", roller.rolled, "")
+    last = board(14, ["post"], kick="2026-12-01T01:15Z")
+    with mock.patch.object(nfl, "get_json", fake(lambda p: last)):
+        roller = nfl.WeekRoller(None, "u", {})
+        roller.events()
+        check("weeks/the season's last week has nowhere to roll", not roller.rolled, "")
+    check("weeks/postponed counts as over",
+          nfl._week_over([{"status": {"type": {"state": "post", "completed": False}}}]), "")
+
+    st = AppState()
+    st._active_sports = ["nfl"]
+    st.favorites = {**st.favorites, "nfl": ["PIT"]}
+    st.include_finished = False
+    st.schedule_with_live = {k: False for k in st.schedule_with_live}
+
+    def game(gid, a, h, state):
+        return Game(gid, "nfl", Team(a, 7), Team(h, 3), state=state)
+
+    def slate(*games):
+        st.set_games("nfl", list(games), st.source_generation)
+        return [g.id for g in st.rotation()]
+
+    def recap(*games):
+        with st._lock:
+            st._recap_games["nfl"] = list(games)
+
+    st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
+    recap(game("old", "DAL", "SEA", FINAL))
+    ids = slate(game("sun", "BUF", "CLE", FINAL), game("mnf", "PIT", "BAL", PRE))
+    check("rotation/mid-week shows this week's scores, then what's left",
+          ids == ["sun", "mnf"], str(ids))
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/after the week, only next week's games", ids == ["thu"], str(ids))
+    st.recap = {**st.recap, "nfl": True}
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/last week's results on: scores then upcoming", ids == ["old", "thu"], str(ids))
+    st.schedule_mode = False
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/upcoming off: only last week's scores", ids == ["old"], str(ids))
+    st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
+
+    st.favorites_only = {**st.favorites_only, "nfl": True}
+    ids = slate(game("a", "PIT", "BAL", LIVE), game("b", "BUF", "CLE", LIVE),
+                game("c", "KC", "DEN", PRE))
+    check("rotation/only my teams: a favourite on shows just that", ids == ["a"], str(ids))
+    ids = slate(game("b", "BUF", "CLE", LIVE), game("c", "PIT", "DEN", PRE))
+    check("rotation/only my teams: no favourite on, the live games show", ids == ["b"], str(ids))
+    ids = slate(game("c", "PIT", "DEN", PRE), game("d", "KC", "LV", PRE))
+    check("rotation/only my teams: upcoming narrows to them", ids == ["c"], str(ids))
+    ids = slate(game("d", "KC", "LV", PRE))
+    check("rotation/only my teams on a bye: the rest still show", ids == ["d"], str(ids))
+
+
 # -- nba --------------------------------------------------------------------
 
 def check_nba():
@@ -1324,6 +1459,8 @@ def main():
     if not args.quick:
         check_budget()
     check_wall(quick=args.quick)
+    check_idle()
+    check_weeks()
     check_nba()
     check_assets()
 

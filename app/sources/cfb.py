@@ -20,7 +20,7 @@ import requests
 
 from .base import Game, Team, Source, parse_odds, get_json, parse_each, to_int
 from .cfb_meta import Rankings, conference_of
-from .nfl import _period, _state, _week_before
+from .nfl import _period, _state, WeekRoller
 
 SCOREBOARD = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
@@ -48,26 +48,31 @@ class CFBSource(Source):
         self.year = year
         self._session = requests.Session()
         self.rankings = Rankings()
+        self._weeks = WeekRoller(self._session, SCOREBOARD, {"groups": FBS_GROUP, "limit": 400})
+
+    @property
+    def rolled(self) -> bool:
+        return self._weeks.rolled
 
     def fetch(self) -> list[Game]:
         params = {"groups": FBS_GROUP, "limit": 400}
-        if self.year and self.week:
-            params.update({"dates": self.year, "week": self.week})
-
         try:
-            data = get_json(self._session, SCOREBOARD, params)
+            if self.year and self.week:
+                params.update({"dates": self.year, "week": self.week})
+                events = get_json(self._session, SCOREBOARD, params).get("events")
+            else:
+                events = self._weeks.events()
         except (requests.RequestException, ValueError):
             self._polled(False)
             raise
         self._polled(True)
-        return parse_each(data.get("events"), self._parse)
+        return parse_each(events, self._parse)
 
     def previous_week(self) -> list[Game]:
         """Last Saturday's results -- see NFLSource.previous_week. In bowl
         season ESPN's calendar makes that the last regular-season week, and
         during the playoff ("week 999") it is the bowls."""
-        return parse_each(_week_before(
-            self._session, SCOREBOARD, {"groups": FBS_GROUP, "limit": 400}), self._parse)
+        return parse_each(self._weeks.previous(), self._parse)
 
     def _parse(self, e: dict) -> Game:
         comp = e["competitions"][0]
