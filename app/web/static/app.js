@@ -412,24 +412,27 @@ function nowFaces(s) {
     </button>`).join('')}</div>`;
 }
 
-// Games come grouped by sport, each group folding away, and last week's
-// scores in a group of their own that starts folded -- a full Saturday of
-// college football is fifty-odd rows.
+// Games come grouped by sport, each group folding away. A sport's earlier
+// results (last week, or yesterday for baseball and basketball) sit just
+// above it, in the order the panel shows them. College's start folded -- a
+// full Saturday is fifty-odd rows.
 function nowGames(s) {
-  const by = {};
+  const by = {}, earlier = {};
   s.games.forEach(g => (by[g.sport] = by[g.sport] || []).push(g));
+  (s.recap_games || []).forEach(g => (earlier[g.sport] = earlier[g.sport] || []).push(g));
   let html = '';
   for (const sp of s.active_sports) {
+    const before = earlier[sp] || [];
+    if (before.length) {
+      const when = sp === 'mlb' || sp === 'nba' ? 'yesterday' : 'last week';
+      html += `<div class="group games">${fold('games-recap-' + sp, `${SPORT[sp]} · ${when}`, String(before.length),
+        before.map(g => gameRow(s, g)).join(''), sp === 'cfb')}</div>`;
+    }
     const games = by[sp] || [];
     if (!games.length) continue;
     const live = games.filter(g => g.state === 'live').length;
     const sub = `${live ? live + ' live · ' : ''}${games.length}`;
     html += `<div class="group games">${fold('games-' + sp, SPORT[sp], sub, games.map(g => gameRow(s, g)).join(''))}</div>`;
-  }
-  const recap = s.recap_games || [];
-  if (recap.length) {
-    html += `<div class="group games">${fold('games-recap', 'Last week', String(recap.length),
-      recap.map(g => gameRow(s, g)).join(''), true)}</div>`;
   }
   if (!html) {
     return `<h2>Games</h2><div class="group"><div class="empty">${esc(s.last_error ||

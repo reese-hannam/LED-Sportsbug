@@ -768,8 +768,14 @@ class AppState:
         blocks = self._blocks()
         sports = self.active_sports
         everything = [g for b in blocks for g in b]
+        recap = self.recap_games()
         if self.include_finished:
-            return [g for sport, b in zip(sports, blocks) for g in self._focus(sport, b)]
+            # Everything on the slate -- plus last week's results, which are a
+            # separate list and would otherwise never show in this mode.
+            out = []
+            for sport, b in zip(sports, blocks):
+                out += self._earlier(sport, b, recap) + self._focus(sport, b)
+            return out
 
         live = [g for b in blocks for g in b if g.is_live]
         if live:
@@ -789,17 +795,26 @@ class AppState:
 
         # Nothing live. If that leaves nothing at all, fall back to the full
         # slate so the panel still has something to draw.
-        recap = self.recap_games()
         out = []
         for sport, b in zip(sports, blocks):
             finals = [g for g in b if g.state == FINAL]
             if sport in WEEKLY_SPORTS and finals:
                 out += self._focus(sport, finals)
             else:
-                out += [g for g in recap if g.sport == sport]
+                out += self._earlier(sport, b, recap)
             if self.schedule_mode:
                 out += self._focus(sport, [g for g in b if g.state == PRE])
         return out or everything
+
+    @staticmethod
+    def _earlier(sport: str, block: list[Game], recap: list[Game]) -> list[Game]:
+        """This sport's results from before the current slate (recap_games is
+        already narrowed and empty when the toggle is off). Football mid-week
+        already has scores of its own on the slate, so last week waits until
+        the week is over rather than piling two weeks of finals together."""
+        if sport in WEEKLY_SPORTS and any(g.state == FINAL for g in block):
+            return []
+        return [g for g in recap if g.sport == sport]
 
     def pinned(self) -> Game | None:
         pid = self.pinned_id
