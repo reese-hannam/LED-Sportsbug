@@ -617,9 +617,11 @@ def _poll(state: AppState, queue: AlertQueue, display: dict, stop: threading.Eve
                 games = source.fetch()
                 # Football moved on to next week (or ESPN caught up): "last
                 # week" is now a different week, so fetch it on the next pass
-                # rather than up to fifteen minutes later.
+                # rather than up to fifteen minutes later. That includes the
+                # first poll after a start: last week is fetched before it, when
+                # the source can't yet know this week is already over.
                 rolled = getattr(source, "rolled", False)
-                if week_rolled.get(sport, rolled) != rolled:
+                if week_rolled.get(sport, False) != rolled:
                     next_recap_poll.pop(sport, None)
                 week_rolled[sport] = rolled
 

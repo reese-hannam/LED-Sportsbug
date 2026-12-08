@@ -1244,6 +1244,13 @@ def check_weeks():
     st.schedule_mode = False
     ids = slate(game("thu", "MIN", "NE", PRE))
     check("rotation/upcoming off: only last week's scores", ids == ["old"], str(ids))
+    st.include_finished = True
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/include finished keeps last week's results", ids == ["old", "thu"], str(ids))
+    ids = slate(game("sun", "BUF", "CLE", FINAL), game("mnf", "PIT", "BAL", PRE))
+    check("rotation/include finished mid-week: this week only",
+          sorted(ids) == ["mnf", "sun"], str(ids))
+    st.include_finished = False
     st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
 
     st.favorites_only = {**st.favorites_only, "nfl": True}
