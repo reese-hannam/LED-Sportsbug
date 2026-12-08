@@ -21,7 +21,10 @@ def _remaining_seconds(target: datetime.datetime) -> float:
 def remaining_seconds(countdown: dict) -> float | None:
     try:
         return _remaining_seconds(datetime.datetime.fromisoformat(countdown["target_iso"]))
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
+        # TypeError: not a string. OverflowError: a year-1 or year-9999 date
+        # pushed past the calendar's edge by the local offset. Either way it
+        # reads as a bad date rather than taking a render down with it.
         return None
 
 

@@ -76,7 +76,7 @@ def draw(canvas, game):
     f_record = font("6x10")
 
     d = game.detail or {}
-    poss = d.get("possession", "")
+    poss = d.get("possession") or ""
 
     rows = (
         ("away", game.away, ROW_A_BASE, d.get("rank_away")),
@@ -114,7 +114,7 @@ def draw(canvas, game):
             right, right_f = str(team.score), f_score
         budget = SCORE_RIGHT - text_width(right_f, right) - 4 - name_x
 
-        name = _fit(team.abbrev[:5], f_abbrev, budget)
+        name = _fit((team.abbrev or "")[:5], f_abbrev, budget)
         w.text(canvas, f_abbrev, name_x, base_y, w.WHITE, name)
 
         if poss and poss == team.abbrev:
@@ -142,8 +142,8 @@ def draw(canvas, game):
     w.text_center(canvas, f_abbrev, 103, 20, w.YELLOW, game.period)
     w.text_center(canvas, f_small, 103, 38, w.WHITE, d.get("clock", ""))
 
-    dd = d.get("down_distance", "")
-    spot = d.get("yardline", "")
+    dd = str(d.get("down_distance") or "")
+    spot = str(d.get("yardline") or "")
     if dd or spot:
         # Only the RED ZONE gets a filled strip. A neutral fill was (26,26,30)
         # -- nearly black in RGB, but 128x15 of "nearly black" on an LED panel

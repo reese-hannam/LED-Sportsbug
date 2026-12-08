@@ -234,40 +234,53 @@ def _take_over(state, queue, games, book) -> dict:
         "pinned_id": state.pinned_id,
         "bets": state.bets,
     }
-    state.demo_running = True          # stops the poller writing over the games
-    state.demo_step = "Starting"
-    state.set_demo_games(games)
-    # All three sports, or the rotation shows only the focused one's game and
-    # the NFL parlay's progress is dropped on the floor (set_bet_progress
-    # merges active sports only). Same reason the filters come off: a college
-    # category filter or "favourites only" would hide the demo's own games.
-    state.set_active_sports(["nfl", "mlb", "cfb"])
-    state.cfb_filters = []
-    state.favorites_only = {s: False for s in state.favorites_only}
-    state.bets = book
-    state.rotate_seconds = ROTATE_SECONDS
-    state.alerts_enabled = True
-    state.lifestyle_mode = False
-    state.bets_in_rotation = True
-    state.pinned_id = None
-    queue.clear()                      # nothing real waiting mid-script
+    try:
+        state.demo_running = True          # stops the poller writing over the games
+        state.demo_step = "Starting"
+        state.set_demo_games(games)
+        # All three sports, or the rotation shows only the focused one's game
+        # and the NFL parlay's progress is dropped on the floor
+        # (set_bet_progress merges active sports only). Same reason the
+        # filters come off: a college category filter or "favourites only"
+        # would hide the demo's own games.
+        state.set_active_sports(["nfl", "mlb", "cfb"])
+        state.cfb_filters = []
+        state.favorites_only = {s: False for s in state.favorites_only}
+        state.bets = book
+        state.rotate_seconds = ROTATE_SECONDS
+        state.alerts_enabled = True
+        state.lifestyle_mode = False
+        state.bets_in_rotation = True
+        state.pinned_id = None
+        queue.clear()                      # nothing real waiting mid-script
+    except BaseException:
+        # Half taken over is the worst state to be left in: demo_running
+        # stuck on stops the poller AND every save, for good.
+        _restore(state, queue, saved)
+        raise
     return saved
 
 
 def _restore(state, queue, saved: dict) -> None:
-    queue.clear()
-    state.set_demo_games(None)
-    state.bets = saved["bets"]
-    # The poller refills this on its next pass; leaving the demo's legs here
-    # would keep a parlay nobody placed on the panel.
-    state.set_bet_progress("nfl", [])
-    state.set_active_sports(saved["active_sports"])
-    state.cfb_filters = saved["cfb_filters"]
-    state.favorites_only = saved["favorites_only"]
-    state.rotate_seconds = saved["rotate_seconds"]
-    state.alerts_enabled = saved["alerts_enabled"]
-    state.lifestyle_mode = saved["lifestyle_mode"]
-    state.bets_in_rotation = saved["bets_in_rotation"]
-    state.pinned_id = saved["pinned_id"]
-    state.demo_step = ""
-    state.demo_running = False
+    try:
+        queue.clear()
+        state.set_demo_games(None)
+        state.bets = saved["bets"]
+        # The poller refills this on its next pass; leaving the demo's legs
+        # here would keep a parlay nobody placed on the panel.
+        state.set_bet_progress("nfl", [])
+        state.set_active_sports(saved["active_sports"])
+        state.cfb_filters = saved["cfb_filters"]
+        state.favorites_only = saved["favorites_only"]
+        state.rotate_seconds = saved["rotate_seconds"]
+        state.alerts_enabled = saved["alerts_enabled"]
+        state.lifestyle_mode = saved["lifestyle_mode"]
+        state.bets_in_rotation = saved["bets_in_rotation"]
+        state.pinned_id = saved["pinned_id"]
+    finally:
+        # Whatever else fails to come back, these two must: left set, the
+        # demo's invented games stay up and the poller and every save stay
+        # switched off until the next restart.
+        state.set_demo_games(None)
+        state.demo_step = ""
+        state.demo_running = False

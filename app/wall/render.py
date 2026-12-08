@@ -54,8 +54,28 @@ def compose(face: dict, state, now=None) -> Painter:
             spec["draw"](p, box, w.get("opts") or {}, ctx)
         except Exception as e:  # noqa: BLE001 -- one widget must not blank the face
             # One widget failing must not blank the face, or the panel.
-            print(f"wall: {w.get('kind')} failed: {type(e).__name__}: {e}", flush=True)
+            _report(f"wall: {w.get('kind')} failed: {type(e).__name__}: {e}")
     return p
+
+
+REPORT_EVERY = 600.0
+_reported: dict = {}
+
+
+def _report(msg: str) -> None:
+    """Print `msg`, but the same message at most once per REPORT_EVERY.
+
+    A face is recomposed every second when it shows seconds, so a widget
+    that fails on some lasting condition (a feed field gone missing for the
+    day) would otherwise write the same line to the journal 86,400 times.
+    """
+    now = time.monotonic()
+    if now - _reported.get(msg, -REPORT_EVERY) < REPORT_EVERY:
+        return
+    if len(_reported) > 64:
+        _reported.clear()   # bounded: messages carry data, so they vary
+    _reported[msg] = now
+    print(msg, flush=True)
 
 
 def _tick(face, state) -> int:

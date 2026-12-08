@@ -19,21 +19,44 @@ RED = (230, 40, 40)
 
 
 def c(rgb):
-    return graphics.Color(*rgb)
+    try:
+        return graphics.Color(*rgb)
+    except (TypeError, ValueError, OverflowError):
+        # Team colours come from the feed. One that isn't three 0-255 ints --
+        # missing, or a 300 from a bad hex parse -- must cost the colour,
+        # not the frame: the real bindings raise on anything out of range.
+        return graphics.Color(*safe_rgb(rgb))
+
+
+def safe_rgb(rgb, fallback=WHITE) -> tuple:
+    """`rgb` as three ints clamped to 0-255, or `fallback` if it isn't one."""
+    try:
+        r, g, b = (max(0, min(255, int(v))) for v in rgb)
+        return r, g, b
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def _str(s) -> str:
+    # Feed fields arrive as None (a JSON null) or a number as often as a
+    # string. DrawText needs a str, and None in particular used to raise.
+    return "" if s is None else str(s)
 
 
 def text(canvas, font, x, y, rgb, s):
     """y is the BASELINE, not the top -- BDF convention. Returns width drawn."""
-    return graphics.DrawText(canvas, font, x, y, c(rgb), s)
+    return graphics.DrawText(canvas, font, x, y, c(rgb), _str(s))
 
 
 def text_right(canvas, font, right_x, y, rgb, s):
     """Draw so the string ENDS at right_x. Scores change width; anchoring the
     right edge keeps them from drifting when a team goes from 9 to 10."""
+    s = _str(s)
     return graphics.DrawText(canvas, font, right_x - text_width(font, s), y, c(rgb), s)
 
 
 def text_center(canvas, font, cx, y, rgb, s):
+    s = _str(s)
     return graphics.DrawText(canvas, font, cx - text_width(font, s) // 2, y, c(rgb), s)
 
 
@@ -69,6 +92,10 @@ def dot(canvas, x, y, rgb, filled=True):
 
 
 def dot_row(canvas, x, y, count, total, rgb_on, rgb_off=DIM, gap=4):
+    try:
+        count = int(count or 0)   # balls/strikes/outs straight from the feed
+    except (TypeError, ValueError, OverflowError):
+        count = 0
     for i in range(total):
         dot(canvas, x + i * gap, y, rgb_on if i < count else rgb_off, filled=i < count)
 
@@ -87,6 +114,8 @@ def diamond(canvas, cx, cy, size, rgb, filled):
 
 def bases(canvas, cx, cy, occupied, rgb_on=YELLOW, rgb_off=DIM, size=3, spread=6):
     """Standard diamond: 2nd on top, 3rd left, 1st right. occupied = [1st, 2nd, 3rd]."""
+    if not isinstance(occupied, (list, tuple)) or len(occupied) != 3:
+        occupied = (False, False, False)   # missing or malformed: bases empty
     on1, on2, on3 = occupied
     diamond(canvas, cx, cy - spread, size, rgb_on if on2 else rgb_off, on2)
     diamond(canvas, cx - spread, cy, size, rgb_on if on3 else rgb_off, on3)

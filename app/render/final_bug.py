@@ -36,8 +36,8 @@ def _played(game) -> str:
     """"TODAY", or the day and date it was played: "SUN NOV 2"."""
     try:
         dt = datetime.datetime.fromisoformat(game.start_utc.replace("Z", "+00:00")).astimezone()
-    except (AttributeError, ValueError):
-        return ""
+    except (AttributeError, ValueError, OverflowError):
+        return ""   # OverflowError: a year-1 placeholder date has no local time
     if dt.date() == datetime.datetime.now().astimezone().date():
         return "TODAY"
     return dt.strftime("%a %b %-d").upper()
@@ -46,7 +46,10 @@ def _played(game) -> str:
 def draw(canvas, game) -> None:
     away, home = game.away, game.home
     winner = None
-    if away.score != home.score:
+    # Only compared when both are real numbers: a score the feed hasn't
+    # filled in yet is None, and None > 3 raises.
+    if (isinstance(away.score, (int, float)) and isinstance(home.score, (int, float))
+            and away.score != home.score):
         winner = "away" if away.score > home.score else "home"
     d = game.detail or {}
 
@@ -57,7 +60,7 @@ def draw(canvas, game) -> None:
         lit = winner in (None, side)
         # Fitted rather than set in one font: 7x13B turns M into H, and a
         # final is exactly where "MICH 28" has to read right.
-        bigtext.fill(canvas, team.abbrev[:5], (cx - 19, 32, 38, 13),
+        bigtext.fill(canvas, (team.abbrev or "")[:5], (cx - 19, 32, 38, 13),
                      w.WHITE if lit else LOST, scales=(1,))
 
     # The score between the logos, the winner's number bright and the

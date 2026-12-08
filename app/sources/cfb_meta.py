@@ -236,6 +236,11 @@ _RANKINGS_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/rankings"
 )
 _RANKINGS_TTL = 600  # seconds; AP poll updates weekly, 10 min is plenty fresh
+# After a failed or empty fetch. top()/rank_of() are asked at DISPLAY time, for
+# every game, so retrying on every call meant a blocking request per game per
+# rotation whenever ESPN was unreachable -- or all off-season, when there is
+# no AP poll to find.
+_RANKINGS_RETRY = 120
 
 
 def conference_of(team_id) -> str:
@@ -258,21 +263,28 @@ class Rankings:
     def __init__(self, ttl: float = _RANKINGS_TTL):
         self._ttl = ttl
         self._fetched_at = 0.0
+        self._failed_at = 0.0
         self._ranks: list[dict] = []   # top 25, in order
         self._others: list[dict] = []  # next 25 "receiving votes", in order
 
     def _refresh(self) -> None:
         if time.time() - self._fetched_at < self._ttl:
             return
+        if time.time() - self._failed_at < _RANKINGS_RETRY:
+            return
+        self._failed_at = time.time()  # cleared below on success
         try:
             # No custom headers -- ESPN's edge 403s a couple of User-Agent
             # strings that urllib.request.Request would otherwise send by
             # default; plain urlopen() matches what a browser/default client
             # gets and has been reliable.
             with urllib.request.urlopen(_RANKINGS_URL, timeout=5) as resp:
-                data = json.load(resp)
+                # Bounded read: this is a ~0.4 MB document, and a broken proxy
+                # streaming garbage must not be able to fill the Pi's memory.
+                data = json.loads(resp.read(8 * 1024 * 1024))
             ap = next(
-                r for r in data.get("rankings", []) if r.get("shortName") == "AP Poll"
+                r for r in data.get("rankings") or []
+                if isinstance(r, dict) and r.get("shortName") == "AP Poll"
             )
             ranks = [self._entry(e) for e in ap.get("ranks", [])]
             others = [self._entry(e) for e in ap.get("others", [])]
@@ -282,6 +294,7 @@ class Rankings:
                 self._ranks = ranks
                 self._others = others
                 self._fetched_at = time.time()
+                self._failed_at = 0.0
         except Exception:
             # Keep serving the last good data (or empty, if we never had any).
             pass

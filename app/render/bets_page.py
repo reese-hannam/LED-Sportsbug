@@ -175,7 +175,7 @@ def draw_props(canvas, page):
         on, off = _bar_colors(prog.status)
 
         name_text, stat_text, stat_x = _fit_two(
-            bet.player_name, _stat_text(bet), f_name, f_val, 2, f_val, prog.display)
+            bet.player_name.upper(), _stat_text(bet), f_name, f_val, 2, f_val, prog.display)
         w.text(canvas, f_name, 2, top + 10, w.WHITE, name_text)
         if stat_text:
             w.text(canvas, f_val, stat_x, top + 10, (150, 150, 155), stat_text)
@@ -240,7 +240,7 @@ def draw_parlay(canvas, parlay, legs, page=None, highlight=()):
         w.text(canvas, f_leg, 2, y, rgb, STATUS_MARK.get(prog.status, "."))
         name = w.WHITE if prog.status != BUSTED else (150, 150, 150)
         w.text(canvas, f_leg, 9, y, name,
-               _fit_label(bet.player_name, _stat_text(bet),
+               _fit_label(bet.player_name.upper(), _stat_text(bet),
                           f_leg, 9, f_leg, prog.display))
         w.text_right(canvas, f_leg, 126, y, rgb, prog.display)
 

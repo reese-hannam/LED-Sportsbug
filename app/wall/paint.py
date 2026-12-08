@@ -19,6 +19,14 @@ W, H = 128, 64
 SS = 4   # supersampling factor for anti-aliased shapes
 
 
+def _rgb(color, fallback=(255, 255, 255)) -> tuple:
+    try:
+        r, g, b = (max(0, min(255, int(v))) for v in color)
+        return r, g, b
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 class Painter:
     def __init__(self, width: int = W, height: int = H):
         self.img = Image.new("RGB", (width, height))
@@ -113,7 +121,9 @@ class Painter:
     def rect(self, box, color):
         x, y, w, h = (int(v) for v in box)
         if w > 0 and h > 0:
-            self.img.paste(tuple(color), (x, y, x + w, y + h))
+            # Team colours reach here straight from the feed, and may be
+            # missing or out of range -- clamp rather than fail the widget.
+            self.img.paste(_rgb(color), (x, y, x + w, y + h))
 
     def rounded(self, box, radius, color):
         w, h = box[2], box[3]

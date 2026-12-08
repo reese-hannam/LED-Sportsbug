@@ -6,8 +6,10 @@ becomes the same file the web UI writes, so nothing else needs to change.
 """
 
 import json
+import math
 import os
 import tempfile
+import threading
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Version 2 keeps its own file. Version 1 drops every key it doesn't know
@@ -105,22 +107,86 @@ SPORTS = ("mlb", "nfl", "cfb", "nba")
 BET_SPORTS = ("mlb", "nfl", "nba")
 
 
+def _backup_path() -> str:
+    # Derived rather than stored, so pointing CONFIG_PATH somewhere else (the
+    # selfcheck does) moves the backup with it. web/device.py's factory reset
+    # removes this same name.
+    return CONFIG_PATH + ".bak"
+
+
+def _valid(key: str, value) -> bool:
+    """Is `value` the same KIND of thing as DEFAULTS[key]?
+
+    A hand-edited file, or one from a much older version, can hold "60" where
+    a number belongs or a list where a dict does. AppState.apply() trusts the
+    types it's given, so one wrong value used to be enough to stop the panel
+    booting -- and systemd restarting it into the same file is a crash loop.
+    Rejecting the value costs that one setting its customisation, nothing more.
+    """
+    default = DEFAULTS[key]
+    if value is None:
+        return default is None
+    if isinstance(default, bool) or isinstance(value, bool):
+        # bool is an int subclass: True must not pass for a brightness.
+        return isinstance(default, bool) and isinstance(value, bool)
+    if isinstance(default, (int, float)) or key in ("weather_lat", "weather_lon"):
+        # NaN and inf parse fine from JSON, and a NaN rotate time compares
+        # false against everything -- the rotation would simply never move.
+        return isinstance(value, (int, float)) and math.isfinite(value)
+    if default is None:   # wall_faces: None means "never set up"
+        return isinstance(value, list)
+    return isinstance(value, type(default))
+
+
+def _read(path: str):
+    """The stored dict at `path`, or None if it's missing or unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)
+    except (OSError, ValueError):   # ValueError covers JSON and bad UTF-8
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
 def load() -> dict:
     data = dict(DEFAULTS)
     data["favorites"] = {s: [] for s in SPORTS}
-    path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else LEGACY_CONFIG_PATH
+
+    # A power cut mid-save can leave a temp file behind. Harmless, but over
+    # months of a device being unplugged at the wall they'd pile up.
     try:
-        with open(path) as f:
-            stored = json.load(f)
-    except (OSError, json.JSONDecodeError):
+        leftovers = [n for n in os.listdir(PROJECT_ROOT)
+                     if n.startswith(".config-") and n.endswith(".tmp")]
+    except OSError:
+        leftovers = []
+    for name in leftovers:
+        try:
+            os.unlink(os.path.join(PROJECT_ROOT, name))
+        except OSError:
+            pass
+
+    if os.path.exists(CONFIG_PATH) or os.path.exists(_backup_path()):
+        stored = _read(CONFIG_PATH)
+        if stored is None:
+            # The main file is gone or corrupt (an SD card fault, a bad hand
+            # edit): the last save that worked beats every setting reverting
+            # to how it shipped.
+            stored = _read(_backup_path())
+            if stored is not None:
+                print(f"config: {CONFIG_PATH} unreadable, using the backup", flush=True)
+    else:
+        stored = _read(LEGACY_CONFIG_PATH)
+    if stored is None:
         return data
 
-    if not isinstance(stored, dict):
-        return data
     for key, value in stored.items():
         if key not in DEFAULTS:
             continue
-        if key == "favorites" and isinstance(value, dict):
+        if not _valid(key, value):
+            print(f"config: ignoring {key}={value!r:.60} (expected "
+                  f"{type(DEFAULTS[key]).__name__})", flush=True)
+            continue
+        if key == "favorites":
             for sport in SPORTS:
                 picks = value.get(sport)
                 if isinstance(picks, list):
@@ -130,14 +196,72 @@ def load() -> dict:
     return data
 
 
-def save(data: dict) -> None:
-    """Atomic write -- a truncated config after a power cut would be worse than none."""
-    payload = {k: data.get(k, v) for k, v in DEFAULTS.items()}
+# Saves come from the web server's worker threads and the poller at once.
+# Serialised so two never interleave their temp-file/rename/backup steps.
+_save_lock = threading.Lock()
+# (path, text) of the last successful write. Most saves re-write settings
+# that haven't changed; skipping those spares the SD card, which on a device
+# meant to run for years is the part that actually wears out.
+_last_saved: tuple = (None, None)
+
+
+def _write(path: str, text: str) -> None:
+    """Atomic, durable write -- a truncated config after a power cut would be
+    worse than none. fsync before the rename so the new name can never point
+    at data still sitting in the page cache; fsync the directory after so the
+    rename itself survives the power going."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config-", suffix=".tmp")
     try:
-        fd, tmp = tempfile.mkstemp(dir=PROJECT_ROOT, prefix=".config-", suffix=".tmp")
-        with os.fdopen(fd, "w") as f:
-            json.dump(payload, f, indent=2)
-        os.replace(tmp, CONFIG_PATH)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     except OSError:
-        # A read-only filesystem shouldn't take the display down.
-        pass
+        pass   # some filesystems refuse a directory fsync; the rename still happened
+
+
+def save(data: dict) -> None:
+    global _last_saved
+    payload = {k: data.get(k, v) for k, v in DEFAULTS.items()}
+    with _save_lock:
+        # Serialised up front, in memory, so nothing can leave a half-written
+        # file. A settings dict being changed by another thread mid-dump
+        # raises RuntimeError ("changed size during iteration"); that window
+        # is microseconds wide, so trying again is enough.
+        text = None
+        for _ in range(3):
+            try:
+                text = json.dumps(payload, indent=2)
+                break
+            except RuntimeError:
+                continue
+            except (TypeError, ValueError) as e:
+                print(f"config: not saved: {type(e).__name__}: {e}", flush=True)
+                return
+        if text is None:
+            print("config: not saved: settings kept changing mid-save", flush=True)
+            return
+        if _last_saved == (CONFIG_PATH, text):
+            return
+        try:
+            _write(CONFIG_PATH, text)
+            # Only after the main file is safely down: the backup is always a
+            # save that completed, never the one that might have been torn.
+            _write(_backup_path(), text)
+            _last_saved = (CONFIG_PATH, text)
+        except OSError as e:
+            # A read-only or full filesystem shouldn't take the display down.
+            print(f"config: not saved: {e}", flush=True)

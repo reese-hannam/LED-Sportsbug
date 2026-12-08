@@ -32,6 +32,11 @@ player started on several fantasy teams produces ONE event naming all of them.
 from dataclasses import dataclass, field
 
 from .fantasy import DEF_PREFIX
+from .sources.base import trim_oldest
+
+# Alert keys remembered for dedupe -- one per player per play alerted. Only
+# recent plays can come round again, so a season's worth needn't be kept.
+MAX_SEEN_KEYS = 5000
 
 # Categories -- these are the units the user assigns an alert style to.
 TOUCHDOWN = "touchdown"
@@ -221,13 +226,27 @@ def match_defense(play: dict, def_team: str) -> bool:
     """Did `def_team`'s defense make a play here?
 
     A team defense has no athlete id, so this works off possession: the team
-    with the ball is the offense, so if that isn't us and the play was a
-    turnover or a defensive score, it was our defense.
+    with the ball at the snap is the offense, so if that isn't us and the play
+    was a turnover or a defensive score, it was our defense.
+
+    The offense is `offense` (the feed's start-of-play team). It used to be
+    `team`, but the core feed sets that to whoever has the ball AFTER the
+    play -- on an interception, the defense that caught it -- so every pick
+    and fumble recovery read as "our own offense" and no DST alert ever fired.
     """
     if not def_team:
         return False
-    offense = (play.get("team") or "").upper()
-    if not offense or offense == def_team.upper():
+    def_team = def_team.upper()
+    offense = (play.get("offense") or "").upper()
+    if not offense:
+        # A recording made before the start team was kept has only `team`,
+        # the side holding the ball afterwards. On a turnover that IS the
+        # defense that took it away.
+        after = (play.get("team") or "").upper()
+        if play.get("turnover"):
+            return after == def_team
+        offense = after
+    if not offense or offense == def_team:
         return False
 
     if play.get("turnover"):
@@ -286,7 +305,8 @@ def _merge_by_play(events: list[FantasyEvent]) -> list[FantasyEvent]:
 
 class FantasyEventDetector:
     def __init__(self):
-        self._seen: set[str] = set()
+        # Used as an insertion-ordered set, so the oldest can be dropped.
+        self._seen: dict[str, None] = {}
 
     def reset(self) -> None:
         self._seen.clear()
@@ -396,7 +416,8 @@ class FantasyEventDetector:
         key = f"fantasy:{play_id}:{aid}:{kind}"
         if key in self._seen:
             return None
-        self._seen.add(key)
+        self._seen[key] = None
+        trim_oldest(self._seen, MAX_SEEN_KEYS)
         return FantasyEvent(
             kind=kind,
             athlete_id=str(aid),

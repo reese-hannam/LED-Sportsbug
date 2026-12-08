@@ -29,3 +29,6 @@ screenshots/
 .idea/
 .vscode/
 *.swp
+
+# The app's backup of its own settings file.
+config.v2.json.bak

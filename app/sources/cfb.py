@@ -18,8 +18,9 @@ rather than waiting for a poll.
 
 import requests
 
-from .base import Game, Team, Source, PRE, LIVE, FINAL, parse_odds
+from .base import Game, Team, Source, parse_odds, get_json, parse_each, to_int
 from .cfb_meta import Rankings, conference_of
+from .nfl import _period, _state, WeekRoller
 
 SCOREBOARD = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
@@ -38,19 +39,6 @@ TOP_50 = "top50"
 ALL = "all"
 
 
-def _state(espn_state: str) -> str:
-    return {"in": LIVE, "post": FINAL, "pre": PRE}.get(espn_state, PRE)
-
-
-def _period(status: dict) -> str:
-    p = status.get("period", 0)
-    if status.get("type", {}).get("state") == "post":
-        return "F/OT" if p > 4 else "F"
-    if not p:
-        return ""
-    return {1: "1ST", 2: "2ND", 3: "3RD", 4: "4TH"}.get(p, f"OT{p - 4}")
-
-
 class CFBSource(Source):
     sport = "cfb"
     poll_interval = 15.0
@@ -60,47 +48,58 @@ class CFBSource(Source):
         self.year = year
         self._session = requests.Session()
         self.rankings = Rankings()
+        self._weeks = WeekRoller(self._session, SCOREBOARD, {"groups": FBS_GROUP, "limit": 400})
+
+    @property
+    def rolled(self) -> bool:
+        return self._weeks.rolled
 
     def fetch(self) -> list[Game]:
         params = {"groups": FBS_GROUP, "limit": 400}
-        if self.year and self.week:
-            params.update({"dates": self.year, "week": self.week})
-
-        r = self._session.get(SCOREBOARD, params=params, timeout=15)
-        r.raise_for_status()
-        return [self._parse(e) for e in r.json().get("events", [])]
+        try:
+            if self.year and self.week:
+                params.update({"dates": self.year, "week": self.week})
+                events = get_json(self._session, SCOREBOARD, params).get("events")
+            else:
+                events = self._weeks.events()
+        except (requests.RequestException, ValueError):
+            self._polled(False)
+            raise
+        self._polled(True)
+        return parse_each(events, self._parse)
 
     def previous_week(self) -> list[Game]:
-        """Last Saturday's results -- see NFLSource.previous_week."""
-        from .nfl import _week_before
-        return [self._parse(e) for e in _week_before(
-            self._session, SCOREBOARD, {"groups": FBS_GROUP, "limit": 400})]
+        """Last Saturday's results -- see NFLSource.previous_week. In bowl
+        season ESPN's calendar makes that the last regular-season week, and
+        during the playoff ("week 999") it is the bowls."""
+        return parse_each(self._weeks.previous(), self._parse)
 
     def _parse(self, e: dict) -> Game:
         comp = e["competitions"][0]
-        status = e.get("status", {})
-        state = _state(status.get("type", {}).get("state", ""))
-        sides = {c.get("homeAway"): c for c in comp.get("competitors", [])}
+        status = e.get("status") or {}
+        state = _state(status)
+        competitors = [c for c in comp.get("competitors") or [] if isinstance(c, dict)]
+        sides = {c.get("homeAway"): c for c in competitors}
 
         def team(side: str) -> Team:
-            c = sides.get(side, {})
-            t = c.get("team", {})
+            c = sides.get(side) or {}
+            t = c.get("team") or {}
             recs = c.get("records") or []
             return Team(
-                abbrev=t.get("abbreviation") or t.get("shortDisplayName", "???"),
-                score=int(c.get("score", 0) or 0),
+                abbrev=t.get("abbreviation") or t.get("shortDisplayName") or "TBD",
+                score=to_int(c.get("score"), 0),
                 color=_team_color(t),
-                name=t.get("shortDisplayName") or t.get("name", ""),
-                record=recs[0].get("summary", "") if recs else "",
+                name=t.get("shortDisplayName") or t.get("name") or "",
+                record=(recs[0] or {}).get("summary", "") if recs else "",
             )
 
         def rank(side: str):
-            c = sides.get(side, {})
-            n = (c.get("curatedRank") or {}).get("current", UNRANKED)
-            return None if not n or n >= UNRANKED else int(n)
+            c = sides.get(side) or {}
+            n = to_int((c.get("curatedRank") or {}).get("current"), UNRANKED)
+            return None if not n or n >= UNRANKED else n
 
         def conf(side: str) -> str:
-            t = (sides.get(side, {}) or {}).get("team", {})
+            t = (sides.get(side) or {}).get("team") or {}
             # The scoreboard usually carries conferenceId directly; fall back to
             # the static map for the occasional entry that doesn't.
             return str(t.get("conferenceId") or conference_of(t.get("id", "")) or "")
@@ -108,13 +107,13 @@ class CFBSource(Source):
         sit = comp.get("situation", {}) or {}
         poss_id = sit.get("possession")
         poss = ""
-        for c in comp.get("competitors", []):
-            if str(c.get("id")) == str(poss_id):
-                poss = c.get("team", {}).get("abbreviation", "")
+        for c in competitors:
+            if poss_id is not None and str(c.get("id")) == str(poss_id):
+                poss = (c.get("team") or {}).get("abbreviation", "")
 
         def timeouts(key: str):
             value = sit.get(key)
-            return int(value) if isinstance(value, (int, float)) else None
+            return to_int(value, None) if isinstance(value, (int, float)) else None
 
         spread, over_under = parse_odds(comp)
 
@@ -125,7 +124,7 @@ class CFBSource(Source):
             home=team("home"),
             state=state,
             period=_period(status),
-            status_detail=status.get("type", {}).get("detail", ""),
+            status_detail=(status.get("type") or {}).get("detail", ""),
             start_utc=e.get("date", ""),
             detail={
                 "clock": status.get("displayClock", ""),
@@ -133,7 +132,7 @@ class CFBSource(Source):
                 "yardline": sit.get("possessionText", ""),
                 "possession": poss,
                 "red_zone": bool(sit.get("isRedZone")),
-                "last_play": (sit.get("lastPlay") or {}).get("text", ""),
+                "last_play": (sit.get("lastPlay") or {}).get("text") or "",
                 "timeouts_away": timeouts("awayTimeouts"),
                 "timeouts_home": timeouts("homeTimeouts"),
                 # Pre-game betting line, drawn on the preview screen.
@@ -144,8 +143,8 @@ class CFBSource(Source):
                 "rank_home": rank("home"),
                 # Needed for the top-50 check: the poll's "others receiving
                 # votes" carry no curatedRank, so they're matched by team id.
-                "id_away": str((sides.get("away", {}).get("team") or {}).get("id", "")),
-                "id_home": str((sides.get("home", {}).get("team") or {}).get("id", "")),
+                "id_away": str(((sides.get("away") or {}).get("team") or {}).get("id", "")),
+                "id_home": str(((sides.get("home") or {}).get("team") or {}).get("id", "")),
                 "conf_away": conf("away"),
                 "conf_home": conf("home"),
             },
@@ -197,7 +196,7 @@ def matches_filters(game: Game, filters, rankings, favorites=None) -> bool:
 def _team_color(t: dict) -> tuple:
     """ESPN gives a hex string per team; fall back to a neutral if absent."""
     from .colors import led
-    raw = (t.get("color") or "").lstrip("#")
+    raw = str(t.get("color") or "").lstrip("#")
     if len(raw) == 6:
         try:
             return led(tuple(int(raw[i:i + 2], 16) for i in (0, 2, 4)))

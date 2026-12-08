@@ -73,7 +73,7 @@ def layout(text, box, ladder=bigtext.LADDER, scales=bigtext.SCALES):
 
 def draw(canvas, text: str, theme=None) -> None:
     theme = theme or Theme()
-    text = (text or "").strip().upper()
+    text = str(text or "").strip().upper()
     x, y, bw, bh = theme.box
     if not text:
         bigtext.fill(canvas, "NO MESSAGE SET", (x, y + bh // 3, bw, bh // 4), theme.accent)

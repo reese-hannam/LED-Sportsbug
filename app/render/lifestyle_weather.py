@@ -85,7 +85,7 @@ def _sun_arc(canvas, weather, box, theme):
     try:
         parse = datetime.datetime.fromisoformat
         sunrise, sunset = parse(weather["sunrise"]), parse(weather["sunset"])
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return
 
     label_h = 7 if bh >= 14 else 0
@@ -176,7 +176,7 @@ def draw(canvas, weather: dict | None, units: str, theme=None, show_time=True,
     # back to the temperature rather than leaving a hole.
     time_text = clock_string(datetime.datetime.now().astimezone())
     cond = str(weather.get("condition", ""))[:20]
-    hilo = f"H{weather['high']}  L{weather['low']}"
+    hilo = f"H{weather.get('high', '--')}  L{weather.get('low', '--')}"
 
     plan = [
         (10, lambda b: _temp_row(canvas, weather, units, b, theme)),

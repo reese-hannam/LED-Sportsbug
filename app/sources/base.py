@@ -18,7 +18,6 @@ TIMEOUT = (4, 12)
 # of the network coming back; long enough not to hammer an API that is down.
 MAX_BACKOFF = 120.0
 
-
 # Game lifecycle, normalized across sports.
 PRE = "pre"
 LIVE = "live"
@@ -60,12 +59,17 @@ class Game:
 
 
 class Source:
-    """Interface every sport source implements."""
+    """Interface every sport source implements.
+
+    fetch() RAISES when the API can't be read, rather than returning []: the
+    poller keeps the last good slate on screen and reports the error, where an
+    empty list would blank the panel and make every game "new" again.
+    """
 
     sport = "unknown"
-    # How often the orchestrator should poll this source, in seconds.
+    # How often the orchestrator should poll this source, in seconds. The
+    # poller re-reads this after every attempt, so _polled() can stretch it.
     poll_interval = 12.0
-
     _failures = 0
 
     def fetch(self) -> list[Game]:
@@ -169,14 +173,14 @@ def parse_odds(comp: dict) -> tuple[str, str]:
     out, and never for some games.
     """
     odds = comp.get("odds") or []
-    if not odds:
+    if not isinstance(odds, list) or not odds or not isinstance(odds[0], dict):
         return ("", "")
-    first = odds[0] or {}
+    first = odds[0]
 
     spread = str(first.get("details") or "").strip().upper()
 
     total = first.get("overUnder")
-    if isinstance(total, (int, float)):
+    if isinstance(total, (int, float)) and math.isfinite(total):
         # 48.5 -> "48.5" but 48.0 -> "48": the trailing ".0" is noise on a
         # panel where every pixel of width is contested.
         total = f"{total:g}"

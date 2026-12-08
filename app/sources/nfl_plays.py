@@ -26,6 +26,8 @@ import time
 
 import requests
 
+from .base import get_json, trim_oldest
+
 PLAYS = (
     "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/events/"
     "{event_id}/competitions/{event_id}/plays"
@@ -40,6 +42,20 @@ PLAYS_TTL = 3.0
 # response at this limit). Fetch pages beyond the first only if `count`
 # implies more than came back.
 PAGE_LIMIT = 400
+
+# A hard stop on pagination, whatever `pageCount` claims. A game is ~180
+# plays, one page; five pages is a 2,000-play game, which doesn't exist.
+MAX_PAGES = 5
+
+# Games whose play lists are kept. Each is ~200 normalized plays; a Sunday
+# with every game followed is 16. Older games are dropped, oldest first.
+FEED_GAMES_MAX = 24
+
+# After a failed fetch, how long before the network is tried again (doubling
+# per consecutive failure, up to the max). The poller asks every 4 seconds per
+# followed game; with the network down each ask would otherwise sit out a full
+# connect timeout and stall everything else the poll loop does.
+RETRY_MIN, RETRY_MAX = 4.0, 60.0
 
 _ATHLETE_ID_RE = re.compile(r"/athletes/(\d+)")
 
@@ -114,7 +130,14 @@ def parse_play(raw: dict) -> dict:
         # Which team had the ball. A team DEFENSE has no athlete id to match
         # against, so fantasy defense scoring is worked out from possession
         # instead -- see match_defense() in app/fantasy_events.py.
+        #
+        # Careful: the core feed's top-level `team` is who has the ball at the
+        # END of the play -- the receiving team on a punt, the defense on an
+        # interception (checked against BUF @ CLE: both picks carry BUF, start
+        # CLE). The OFFENSE is `start.team`, kept separately for that reason.
         "team_id": _team_id_from_ref((raw.get("team") or {}).get("$ref")),
+        "start_team_id": _team_id_from_ref(
+            ((raw.get("start") or {}).get("team") or {}).get("$ref")),
         "participants": participants,
     }
 
@@ -132,29 +155,28 @@ def athlete_ids(play: dict, roles: set | None = None) -> set:
 
 
 def fetch_all_raw(session: requests.Session, event_id: str) -> list:
-    """Fetch every play for an event, handling pagination beyond the first page."""
-    items = []
-    page = 1
-    while True:
-        try:
-            r = session.get(
-                PLAYS.format(event_id=event_id),
-                params={"limit": PAGE_LIMIT, "page": page},
-                timeout=10,
-            )
-            r.raise_for_status()
-            payload = r.json() or {}
-        except (requests.RequestException, ValueError):
-            break
+    """Fetch every play for an event, handling pagination beyond the first page.
 
-        page_items = payload.get("items") or []
+    RAISES (requests.RequestException / ValueError) if any page can't be read.
+    It used to return [] or a partial list instead, which a caller can't tell
+    from "no plays yet" -- and a play list that silently comes back empty is
+    how a game's whole history gets replayed as new, or a bet settles on
+    half a game.
+    """
+    items = []
+    for page in range(1, MAX_PAGES + 1):
+        payload = get_json(session, PLAYS.format(event_id=event_id),
+                           {"limit": PAGE_LIMIT, "page": page})
+
+        page_items = [i for i in payload.get("items") or [] if isinstance(i, dict)]
         items.extend(page_items)
 
         count = payload.get("count") or 0
         page_count = payload.get("pageCount") or 1
+        if not isinstance(count, int) or not isinstance(page_count, int):
+            break
         if page >= page_count or len(items) >= count or not page_items:
             break
-        page += 1
 
     return items
 
@@ -173,24 +195,40 @@ class NFLPlayFeed:
         self._cache: dict = {}  # event_id -> (fetched_at, [normalized plays])
         self._seen: dict = {}   # event_id -> set of play ids already returned
         self._session = requests.Session()
+        # event_id -> (consecutive failures, don't retry before). Per game, so
+        # one event the endpoint 404s doesn't hold back every other game.
+        self._failing: dict = {}
 
     def all_plays(self, event_id: str) -> list:
+        """Every play so far. RAISES if they can't be fetched right now.
+
+        Failing loudly is deliberate: the poller skips the game for this tick
+        and tries again, where an empty or stale list would let the engine
+        settle a just-finished game's bets on whatever it last saw.
+        """
         event_id = str(event_id)
         hit = self._cache.get(event_id)
         if hit and time.time() - hit[0] < self._ttl:
             return hit[1]
 
-        raw_items = self._fetch(event_id)
-        plays = [parse_play(item) for item in raw_items]
-        self._cache[event_id] = (time.time(), plays)
-        return plays
-
-    def _fetch(self, event_id: str) -> list:
+        failures, retry_at = self._failing.get(event_id, (0, 0.0))
+        if time.time() < retry_at:
+            raise requests.ConnectionError("play feed backing off after failures")
         try:
-            return fetch_all_raw(self._session, event_id)
-        except Exception:
-            hit = self._cache.get(event_id)
-            return [] if not hit else []
+            raw_items = fetch_all_raw(self._session, event_id)
+        except (requests.RequestException, ValueError):
+            failures += 1
+            self._failing[event_id] = (failures, time.time() + min(
+                RETRY_MIN * 2 ** min(failures - 1, 8), RETRY_MAX))
+            trim_oldest(self._failing, FEED_GAMES_MAX)
+            raise
+        self._failing.pop(event_id, None)
+
+        plays = [parse_play(item) for item in raw_items]
+        self._cache.pop(event_id, None)  # re-insert as newest
+        self._cache[event_id] = (time.time(), plays)
+        trim_oldest(self._cache, FEED_GAMES_MAX)
+        return plays
 
     def new_plays(self, event_id: str) -> list:
         event_id = str(event_id)
@@ -200,6 +238,7 @@ class NFLPlayFeed:
             # First time this event is seen: seed silently so a process
             # restart mid-game doesn't replay the whole game as fresh alerts.
             self._seen[event_id] = {p["id"] for p in plays}
+            trim_oldest(self._seen, FEED_GAMES_MAX)
             return []
 
         seen = self._seen[event_id]
@@ -212,10 +251,12 @@ class NFLPlayFeed:
         if event_id is None:
             self._seen.clear()
             self._cache.clear()
+            self._failing.clear()
         else:
             event_id = str(event_id)
             self._seen.pop(event_id, None)
             self._cache.pop(event_id, None)
+            self._failing.pop(event_id, None)
 
 
 def load_recorded(event_id: str) -> list:
@@ -241,28 +282,40 @@ TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams"
 
 _team_abbrev: dict = {}
 
+# When the team list last failed to load. It's looked up for EVERY play on
+# every play poll, so without this an unreachable endpoint meant one blocking
+# request per play -- hundreds per tick, each up to a full timeout.
+_TEAMS_RETRY_SECONDS = 300.0
+_teams_failed_at = 0.0
+
 
 def team_abbrev(team_id) -> str:
     """'5' -> 'CLE'. Empty string if unknown or unreachable."""
+    global _teams_failed_at
     if not team_id:
         return ""
     team_id = str(team_id)
-    if not _team_abbrev:
+    if not _team_abbrev and time.time() - _teams_failed_at >= _TEAMS_RETRY_SECONDS:
         try:
-            r = requests.get(TEAMS_URL, timeout=10)
-            r.raise_for_status()
-            leagues = (r.json().get("sports") or [{}])[0].get("leagues") or [{}]
-            for entry in leagues[0].get("teams") or []:
-                t = entry.get("team") or {}
+            data = get_json(requests, TEAMS_URL)
+            leagues = ((data.get("sports") or [{}])[0] or {}).get("leagues") or [{}]
+            for entry in (leagues[0] or {}).get("teams") or []:
+                t = (entry or {}).get("team") or {}
                 if t.get("id") and t.get("abbreviation"):
-                    _team_abbrev[str(t["id"])] = t["abbreviation"].upper()
-        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
-            return ""
+                    _team_abbrev[str(t["id"])] = str(t["abbreviation"]).upper()
+        except (requests.RequestException, ValueError, KeyError, IndexError,
+                TypeError, AttributeError):
+            pass
+        if not _team_abbrev:
+            _teams_failed_at = time.time()
     return _team_abbrev.get(team_id, "")
 
 
 def with_team_abbrev(play: dict) -> dict:
-    """Add a resolved `team` abbreviation to a normalized play."""
+    """Add resolved `team` (ball at the end) and `offense` (ball at the snap)
+    abbreviations to a normalized play. `offense` is "" for recordings made
+    before start_team_id was kept."""
     play = dict(play or {})
     play["team"] = team_abbrev(play.get("team_id"))
+    play["offense"] = team_abbrev(play.get("start_team_id"))
     return play

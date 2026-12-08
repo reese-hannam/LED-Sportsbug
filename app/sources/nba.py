@@ -1,7 +1,7 @@
 """NBA source -- ESPN's public scoreboard.
 
 Same ESPN shape as football, so the lifecycle (_state, including the
-postponed-is-not-final rule) matches the football sources. What differs is
+postponed-is-not-final rule) is borrowed from the NFL source. What differs is
 the calendar: basketball plays most nights, so "today" is a date rather than a
 week, and the recap of "last time" is yesterday's slate, as it is for MLB.
 
@@ -15,32 +15,11 @@ import datetime
 
 import requests
 
-from .base import (Game, Team, Source, PRE, LIVE, FINAL, parse_odds, get_json, parse_each,
+from .base import (Game, Team, Source, LIVE, parse_odds, get_json, parse_each,
                    to_int)
 from .colors import team_color
-
-# Until 6 AM a late West Coast game still belongs to "tonight".
-DAY_ROLLOVER_HOUR = 6
-
-
-def baseball_day(now: datetime.datetime | None = None) -> datetime.date:
-    """The LOCAL date whose slate is "today's" (named for the MLB source,
-    which uses the same rollover on the commercial branch)."""
-    now = now or datetime.datetime.now()
-    if now.hour < DAY_ROLLOVER_HOUR:
-        return (now - datetime.timedelta(days=1)).date()
-    return now.date()
-
-
-def _state(status: dict) -> str:
-    """Normalized lifecycle from an ESPN `status`. A postponed or cancelled
-    game reports "post" with completed=False; calling that FINAL would settle
-    every bet on a game that was never played, so it stays PRE."""
-    t = status.get("type") or {}
-    espn_state = t.get("state", "")
-    if espn_state == "post" and t.get("completed") is False:
-        return PRE
-    return {"in": LIVE, "post": FINAL, "pre": PRE}.get(espn_state, PRE)
+from .mlb import baseball_day
+from .nfl import _state
 
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 

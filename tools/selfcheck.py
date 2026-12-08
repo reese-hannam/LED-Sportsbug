@@ -23,6 +23,8 @@ What it covers, and why each one exists:
               at Python, so anything close to the 33ms budget here is over it
               there.
   ASSETS      The fonts and logos the panel expects to find on disk.
+  CONTAINMENT A renderer or thread that raises is skipped or restarted, not
+              fatal -- the device runs unattended for months.
 """
 
 import argparse
@@ -157,6 +159,202 @@ def check_config():
     check("config/bad face", len(hostile.faces) == 1 and
           len(hostile.faces[0]["slots"]) == 4, hostile.faces)
     print("  round-trips cleanly; hand-edited rubbish falls back instead of crashing")
+    check_config_damage()
+
+
+def check_config_damage():
+    """What a power cut, a failing SD card or a bad hand edit leaves behind
+    must cost settings, never the boot -- systemd would restart straight back
+    into the same file."""
+    import contextlib
+    import io
+    import json
+    import tempfile
+    scratch = tempfile.mkdtemp(prefix="sportsbug-check-")
+    real = config.CONFIG_PATH, config.PROJECT_ROOT, config.LEGACY_CONFIG_PATH
+    config.CONFIG_PATH = os.path.join(scratch, "config.v2.json")
+    config.LEGACY_CONFIG_PATH = os.path.join(scratch, "config.json")
+    config.PROJECT_ROOT = scratch
+    try:
+        state = AppState()
+        state.toggle_favorite("nfl", "CLE")      # persists: main file + backup
+        check("config/backup written", os.path.exists(config.CONFIG_PATH + ".bak"),
+              "no last-known-good copy after a successful save")
+
+        with open(config.CONFIG_PATH, "w") as f:
+            f.write('{"favorites": {"nfl": ["PI')   # torn mid-write
+        with contextlib.redirect_stdout(io.StringIO()):   # it says so, rightly
+            restored = config.load()
+        check("config/corrupt file falls back to the backup",
+              restored["favorites"]["nfl"] == ["CLE"], restored["favorites"])
+
+        os.unlink(config.CONFIG_PATH + ".bak")
+        check("config/corrupt file and no backup boots on defaults",
+              config.load()["brightness"] == config.DEFAULTS["brightness"], "")
+
+        open(os.path.join(scratch, ".config-dead.tmp"), "w").close()
+        with open(config.CONFIG_PATH, "w") as f:
+            json.dump({"brightness": "60", "rotate_seconds": float("nan"),
+                       "favorites": ["CLE"], "faces": 5, "wall_faces": {"x": 1},
+                       "alerts_enabled": "yes", "weather_lat": "41",
+                       "lifestyle_colors": [1], "active_sports": "nfl"}, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            data = config.load()
+        wrong = {k: data[k] for k in ("brightness", "rotate_seconds", "faces",
+                                      "alerts_enabled", "weather_lat", "lifestyle_colors",
+                                      "active_sports")
+                 if data[k] != config.DEFAULTS[k]}
+        check("config/wrong types fall back to defaults", not wrong, wrong)
+        check("config/stale temp files swept",
+              not os.path.exists(os.path.join(scratch, ".config-dead.tmp")), "")
+        try:
+            hostile = AppState()
+            with contextlib.redirect_stdout(io.StringIO()):
+                hostile.apply(data)
+            hostile.apply({"brightness": 900, "rotate_seconds": 0, "alert_seconds": -4,
+                           "mode": "nba", "favorites": {"nfl": "CLE"},
+                           "bet_styles": [1], "wall_faces": [{"widgets": 7},
+                                                             {"widgets": [{"kind": ["x"]}]}],
+                           "faces": [{"layout": ["quad"]}]})
+            ok = (hostile.brightness == 100 and hostile.rotate_seconds == 2.0
+                  and hostile.mode in config.SPORTS)
+            check("config/out-of-range values clamped", ok,
+                  (hostile.brightness, hostile.rotate_seconds, hostile.mode))
+        except Exception as e:  # noqa: BLE001 -- reported as a failure
+            check("config/hostile values don't stop boot", False, f"{type(e).__name__}: {e}")
+    finally:
+        config.CONFIG_PATH, config.PROJECT_ROOT, config.LEGACY_CONFIG_PATH = real
+        for name in os.listdir(scratch):
+            os.unlink(os.path.join(scratch, name))
+        os.rmdir(scratch)
+    print("  torn file -> backup; wrong types and out-of-range values -> defaults")
+
+
+# -- containment ------------------------------------------------------------
+
+def check_containment():
+    """A crash anywhere the panel can't see must not leave it dark or frozen:
+    the render loop skips what failed, and the threads restart themselves."""
+    section("CONTAINMENT")
+    import contextlib
+    import io
+    import threading
+    from unittest import mock
+
+    from app import main as m
+    from app.alerts import Alert, AlertQueue
+    from app.sources.base import FINAL, Game, Team
+
+    quiet = contextlib.redirect_stdout(io.StringIO())
+
+    # The poller and web server run under _supervise: one that raises comes back.
+    stop, runs = threading.Event(), []
+
+    def flaky():
+        runs.append(1)
+        if len(runs) >= 3:
+            stop.set()
+        raise RuntimeError("feed returned nonsense")
+
+    with quiet, contextlib.redirect_stderr(io.StringIO()), \
+            mock.patch.object(stop, "wait", lambda t=None: stop.is_set()):
+        m._supervise("test", flaky, stop)
+    check("contain/a crashed thread is restarted", len(runs) == 3, f"ran {len(runs)} times")
+
+    stop2, exits = threading.Event(), []
+
+    def exits_like_uvicorn():
+        exits.append(1)
+        if len(exits) >= 2:
+            stop2.set()
+        raise SystemExit(1)
+
+    with quiet, contextlib.redirect_stderr(io.StringIO()), \
+            mock.patch.object(stop2, "wait", lambda t=None: stop2.is_set()):
+        m._supervise("test", exits_like_uvicorn, stop2)
+    check("contain/sys.exit in a thread is restarted too", len(exits) == 2, f"{len(exits)}")
+
+    # The render loop's error report is throttled, not one stack per frame.
+    out = io.StringIO()
+    throttle = m._Throttle(30.0)
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        for _ in range(90):   # three seconds of a screen failing every frame
+            try:
+                raise ValueError("bad")
+            except ValueError:
+                throttle.report("render failed")
+    check("contain/errors are rate limited", out.getvalue().count("render failed") == 1,
+          out.getvalue()[:120])
+
+    # And what failed is skipped: the rotation moves on, a pin lets go, a
+    # broken alert card is dropped.
+    st, display, queue = AppState(), {}, AlertQueue()
+    m._skip_failed(st, display, queue, ("game:1", "game", None), None)
+    check("contain/a failing screen is advanced past", display.get("advance") is True, display)
+    st.pinned_id = "7"
+    m._skip_failed(st, {}, queue, ("game:7", "game", None), None)
+    check("contain/a failing pinned game is unpinned", st.pinned_id is None, st.pinned_id)
+    queue.push(Game("g", "nfl", Team("A"), Team("B")))
+    card = queue.current()
+    display = {}
+    m._skip_failed(st, display, queue, ("game:1", "game", None), card)
+    check("contain/a failing alert is dropped, the rotation left alone",
+          queue.current() is None and "advance" not in display, display)
+
+    # The renderers themselves, fed what a feed can actually send: nulls,
+    # numbers where text goes, a colour out of range, a year-1 date.
+    if EMULATE:
+        from app.render import cfb_bug, final_bug, mlb_bug, nba_bug, nfl_bug, schedule_bug
+        bugs = {"mlb": mlb_bug, "nfl": nfl_bug, "cfb": cfb_bug, "nba": nba_bug}
+        raised = []
+        for sport, state_ in itertools.product(bugs, ("pre", "live", FINAL)):
+            g = Game("g", sport, Team(None, None, None, "", None),
+                     Team("PIT", 10**12, (300, -1, 2)), state=state_, period=None,
+                     status_detail=None, start_utc="0001-01-01T00:00:00Z",
+                     detail={"clock": None, "yardline": 35, "down_distance": None,
+                             "bases": None, "balls": None, "timeouts_away": "2"})
+            fns = [bugs[sport].draw, final_bug.draw] + [
+                lambda c, g, k=k: schedule_bug.draw(c, g, k) for k in schedule_bug.LOOKS]
+            for fn in fns:
+                try:
+                    fn(StrictCanvas(), g)
+                except Exception as e:  # noqa: BLE001 -- reported as a failure
+                    raised.append(f"{sport}/{state_}: {type(e).__name__}: {e}")
+        check("contain/odd feed data draws", not raised, raised[:3])
+
+    # Alerts time themselves on the monotonic clock: NTP stepping the wall
+    # clock back an hour at boot must not hold a card on screen for an hour.
+    a = Alert("x", 8.0)
+    a.start()
+    a.started -= 9.0
+    with mock.patch("time.time", return_value=0.0):
+        check("contain/a clock jump doesn't hold an alert", a.expired, a.elapsed)
+
+    # Pushes from the poller and the web server against pops from the render
+    # loop: iterating the queue while another thread grows it used to raise.
+    q, errors, done = AlertQueue(duration=0.0), [], threading.Event()
+
+    def pusher():
+        try:
+            while not done.is_set():
+                q.push("card")
+        except Exception as e:  # noqa: BLE001 -- reported as a failure
+            errors.append(e)
+
+    t = threading.Thread(target=pusher, daemon=True)
+    t.start()
+    try:
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            q.current()
+            q.pending_count  # noqa: B018 -- the read is the test
+    except Exception as e:  # noqa: BLE001 -- reported as a failure
+        errors.append(e)
+    finally:
+        done.set()
+        t.join(1)
+    check("contain/alert queue is thread safe", not errors, errors[:1])
+    print("  threads restart, errors throttled, failed screens skipped, odd data drawn")
 
 
 # -- render -----------------------------------------------------------------
@@ -461,6 +659,98 @@ def check_render(quick=False):
 
 # -- alerts -----------------------------------------------------------------
 
+def _check_alert_regressions(gid, plays):
+    """Pipeline bugs found by an end-to-end pass over the recorded game."""
+    import types
+    from app import main as app_main
+    from app.bets import Bet, BetBook, OVER, UNDER
+    from app.bet_events import BetEventDetector, LEG_HIT, PROGRESS
+    from app.fantasy import FantasyBook, FantasyPlayer
+    from app.fantasy_events import FantasyEventDetector, match_defense, DEFENSE
+    from app.moments import MomentAssembler, PlayEngine
+    from app.sources.base import Game, Team, PRE, LIVE
+    from app.sources import mlb_stats
+
+    # The core feed's `team` is who has the ball AFTER the play: on both BUF
+    # interceptions here it's BUF. DST alerts keyed off it never fired.
+    abbrev = {"2": "BUF", "5": "CLE"}
+    picks = [dict(p, team=abbrev.get(p.get("team_id"), "")) for p in plays
+             if "interception" in (p.get("type") or "").lower()]
+    fb = FantasyBook()
+    team = fb.add_team("T")
+    fb.toggle_starting(fb.add_player(team.id, FantasyPlayer("DEF:BUF", "BUF D/ST", "DEF",
+                                                            "BUF")).id)
+    det = FantasyEventDetector()
+    got = [e for p in picks for e in det.detect_play(p, fb) if e.kind == DEFENSE]
+    check("fantasy/a DST alerts on its interceptions (recorded feed)",
+          len(picks) == 2 and len(got) == 2, f"{len(got)} of {len(picks)}")
+    live = {"type": "Pass Interception Return", "turnover": True, "team": "BUF",
+            "offense": "CLE"}
+    check("fantasy/a DST alerts on its interceptions (live feed)",
+          match_defense(live, "BUF") and not match_defense(live, "CLE"), "")
+
+    # A parlay already lost goes quiet: Sanders' INT busts the under on play
+    # 55, and Sherfield's fourth catch three plays later is no LEG HIT.
+    book = BetBook()
+    dead = book.add(Bet("nfl", gid, "4432762", "S", "CLE", "pass_int", "INT", UNDER, 0.0))
+    leg = book.add(Bet("nfl", gid, "3122168", "T", "BUF", "rec", "Receptions", OVER, 4.0))
+    book.add_parlay("LOST", [dead.id, leg.id])
+    engine, game, cards = PlayEngine(), types.SimpleNamespace(id=gid), []
+    engine.step(game, plays[:1], book, now=0.0)
+    for i in range(2, len(plays) + 1):
+        cards += [c for m in engine.step(game, plays[:i], book, now=float(i))[1]
+                  for c in m.cards]
+    after = cards[next((i for i, c in enumerate(cards) if c.bet.id == dead.id), 0):]
+    check("moments/a lost parlay stops celebrating its other legs",
+          [c.bet.id for c in after] == [dead.id] and after[0].progress.status == "busted",
+          f"{[(c.kind, c.bet.stat) for c in after]}")
+
+    # Box-score bets (baseball): an under passing its goal gets its red card
+    # too, not silence -- and the stats it's tracked on are actually requested.
+    bb = BetBook()
+    u = bb.add(Bet("mlb", "1", "9", "B", "CLE", "so", "Strikeouts", UNDER, 1.0))
+    from app.bets import evaluate
+    bdet = BetEventDetector()
+    bdet.detect([evaluate(u, 1, False)], bb)
+    busts = bdet.detect([evaluate(u, 2, False)], bb)
+    check("bets/a box-score under busting gets its card",
+          [(e.kind, e.progress.status) for e in busts] == [(PROGRESS, "busted")], f"{busts}")
+    import inspect
+    src = inspect.getsource(mlb_stats._batting_stats) + inspect.getsource(mlb_stats._pitching_stats)
+    read = set(re.findall(r'put\("\w+", "(\w+)"\)', src)) | {"outs", "inningsPitched"}
+    missing = read - set(mlb_stats.BOX_FIELDS.split(","))
+    check("bets/every MLB stat read is requested", not missing, f"not in BOX_FIELDS: {missing}")
+
+    # A game that goes live between scoreboard polls: its opening plays must
+    # be new, not swallowed as the silent "joined mid-game" seed.
+    state = AppState()
+    td = next(i for i, p in enumerate(plays) if "touchdown" in (p.get("type") or "").lower())
+    scorer = next(a["athlete_id"] for a in plays[td]["participants"] if a["role"] == "scorer")
+    state.bets.add(Bet("nfl", gid, scorer, "X", "BUF", "anytime_td", "Anytime TD", OVER, 1.0))
+    g = Game(gid, "nfl", Team("BUF"), Team("CLE"), state=PRE)
+    feed = types.SimpleNamespace(all_plays=lambda _gid: [dict(p) for p in plays[:td + 1]])
+    tracker = types.SimpleNamespace(box_value=lambda *a: None)
+    engine, asm, nxt = PlayEngine(), MomentAssembler(), {}
+    state.persist = lambda: None
+    real_abbrev = app_main.with_team_abbrev
+    app_main.with_team_abbrev = dict      # offline: no team-list fetch
+    try:
+        for now, st in ((0.0, PRE), (100.0, LIVE)):
+            g.state = st
+            app_main._follow_plays(state, object(), [g], engine, asm, tracker, feed, nxt,
+                                   set(), {}, now)
+    finally:
+        app_main.with_team_abbrev = real_abbrev
+    hits = [c for m in asm.release(0.0, now=1000.0) for c in m.cards
+            if getattr(c, "kind", "") in (LEG_HIT, "bet_hit")]
+    check("moments/a game met before kickoff announces its opening TD", len(hits) == 1,
+          f"{len(hits)} hit cards")
+
+    # Cards waiting out the broadcast delay for a bet deleted meanwhile.
+    state.bets.clear()
+    check("alerts/a deleted bet's delayed card is dropped",
+          app_main._still_wanted(state, [hits[0]] if hits else []) == [], "")
+
 def check_alerts():
     """The bet/fantasy alert pipeline, end to end, against a recorded game."""
     section("ALERTS")
@@ -551,6 +841,7 @@ def check_alerts():
         check("moments/joining mid-game is silent",
               PlayEngine().step(game, plays[:90], book, now=1.0)[1] == [],
               "a restart mid-game replayed the first half")
+        _check_alert_regressions(gid, plays)
 
     # A touchdown's score card leads its own play, the PAT isn't a second
     # alert, a score with no play still goes out, and the delay applies once.
@@ -832,6 +1123,141 @@ def check_assets():
           ", ".join(f"{k} {v}" for k, v in counts.items()))
 
 
+# -- idle frames ------------------------------------------------------------
+
+def check_idle():
+    """A still screen is drawn once, not 30 times a second -- see
+    main._idle_key. What changes the picture must change the key."""
+    section("IDLE FRAMES")
+    from unittest import mock
+    from app import main as m
+    st = AppState()
+    g1, g2 = object(), object()
+    with mock.patch("time.time", return_value=1000.2):
+        a = m._idle_key(("game:1", "game", g1), st)
+        same = m._idle_key(("game:1", "game", g1), st)
+        polled = m._idle_key(("game:1", "game", g2), st)
+        other = m._idle_key(("game:2", "game", g1), st)
+    with mock.patch("time.time", return_value=1001.0):
+        later = m._idle_key(("game:1", "game", g1), st)
+    check("idle/an unchanged screen is skipped", a == same, "")
+    check("idle/new data, another screen or a new second redraws",
+          len({a, polled, other, later}) == 4, "")
+    st.brightness = st.brightness - 1 if st.brightness > 1 else 2
+    with mock.patch("time.time", return_value=1000.2):
+        check("idle/a brightness change redraws",
+              m._idle_key(("game:1", "game", g1), st) != a, "")
+
+
+# -- weeks and rotation -----------------------------------------------------
+
+def check_weeks():
+    """Football moves on to next week once its last game is over, and the
+    rotation's scores / upcoming / "only my teams" rules."""
+    section("WEEKS AND ROTATION")
+    from unittest import mock
+    from app.sources import nfl
+    from app.sources.base import Game, Team, PRE, LIVE, FINAL
+
+    cal = [{"value": 2, "entries": [{"value": w, "label": f"Week {w}"} for w in (12, 13, 14)]}]
+
+    def board(week, states, kick="2026-12-08T01:15Z"):
+        return {"season": {"year": 2026, "type": 2}, "week": {"number": week},
+                "leagues": [{"calendar": cal}],
+                "events": [{"id": f"{week}-{i}", "date": kick,
+                            "status": {"type": {"state": st}}} for i, st in enumerate(states)]}
+
+    asked = []
+
+    def fake(boards):
+        def get(session, url, params):
+            asked.append(dict(params))
+            return boards(params)
+        return get
+
+    current = {"data": board(13, ["post", "in"])}
+    with mock.patch.object(nfl, "get_json", fake(
+            lambda p: board(p["week"], ["pre"]) if "week" in p else current["data"])):
+        roller = nfl.WeekRoller(None, "u", {})
+        with mock.patch("time.time", return_value=1_796_700_000):   # MNF still on
+            ev = roller.events()
+        check("weeks/a game still on keeps this week", len(ev) == 2 and not roller.rolled, "")
+        current["data"] = board(13, ["post", "post"], kick="2026-12-08T01:15Z")
+        t_end = 1_796_706_000                                        # just after the final
+        with mock.patch("time.time", return_value=t_end):
+            ev = roller.events()
+        check("weeks/the final stays up through the grace period",
+              not roller.rolled and ev[0]["id"].startswith("13-"), "")
+        with mock.patch("time.time", return_value=t_end + nfl.ROLL_GRACE_SECONDS + 1):
+            ev = roller.events()
+        check("weeks/then next week's matchups", roller.rolled and ev[0]["id"].startswith("14-"),
+              str([e["id"] for e in ev]))
+        check("weeks/last week is the week that just finished",
+              [e["id"] for e in roller.previous()] == ["13-0", "13-1"], "")
+        current["data"] = board(14, ["pre"])
+        with mock.patch("time.time", return_value=t_end + 10**6):
+            roller._finished_at = 0
+            roller.events()
+        check("weeks/ESPN catching up ends the roll", not roller.rolled, "")
+    late = board(13, ["post"], kick="2026-12-01T01:15Z")
+    with mock.patch.object(nfl, "get_json", fake(
+            lambda p: board(p["week"], ["pre"]) if "week" in p else late)):
+        roller = nfl.WeekRoller(None, "u", {})
+        with mock.patch("time.time", return_value=1_796_706_000):
+            roller.events()
+        check("weeks/a restart long after the week rolls at once", roller.rolled, "")
+    last = board(14, ["post"], kick="2026-12-01T01:15Z")
+    with mock.patch.object(nfl, "get_json", fake(lambda p: last)):
+        roller = nfl.WeekRoller(None, "u", {})
+        roller.events()
+        check("weeks/the season's last week has nowhere to roll", not roller.rolled, "")
+    check("weeks/postponed counts as over",
+          nfl._week_over([{"status": {"type": {"state": "post", "completed": False}}}]), "")
+
+    st = AppState()
+    st._active_sports = ["nfl"]
+    st.favorites = {**st.favorites, "nfl": ["PIT"]}
+    st.include_finished = False
+    st.schedule_with_live = {k: False for k in st.schedule_with_live}
+
+    def game(gid, a, h, state):
+        return Game(gid, "nfl", Team(a, 7), Team(h, 3), state=state)
+
+    def slate(*games):
+        st.set_games("nfl", list(games), st.source_generation)
+        return [g.id for g in st.rotation()]
+
+    def recap(*games):
+        with st._lock:
+            st._recap_games["nfl"] = list(games)
+
+    st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
+    recap(game("old", "DAL", "SEA", FINAL))
+    ids = slate(game("sun", "BUF", "CLE", FINAL), game("mnf", "PIT", "BAL", PRE))
+    check("rotation/mid-week shows this week's scores, then what's left",
+          ids == ["sun", "mnf"], str(ids))
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/after the week, only next week's games", ids == ["thu"], str(ids))
+    st.recap = {**st.recap, "nfl": True}
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/last week's results on: scores then upcoming", ids == ["old", "thu"], str(ids))
+    st.schedule_mode = False
+    ids = slate(game("thu", "MIN", "NE", PRE))
+    check("rotation/upcoming off: only last week's scores", ids == ["old"], str(ids))
+    st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
+
+    st.favorites_only = {**st.favorites_only, "nfl": True}
+    ids = slate(game("a", "PIT", "BAL", LIVE), game("b", "BUF", "CLE", LIVE),
+                game("c", "KC", "DEN", PRE))
+    check("rotation/only my teams: a favourite on shows just that", ids == ["a"], str(ids))
+    ids = slate(game("b", "BUF", "CLE", LIVE), game("c", "PIT", "DEN", PRE))
+    check("rotation/only my teams: no favourite on, the live games show", ids == ["b"], str(ids))
+    ids = slate(game("c", "PIT", "DEN", PRE), game("d", "KC", "LV", PRE))
+    check("rotation/only my teams: upcoming narrows to them", ids == ["c"], str(ids))
+    ids = slate(game("d", "KC", "LV", PRE))
+    check("rotation/only my teams on a bye: the rest still show", ids == ["d"], str(ids))
+
+
 # -- nba --------------------------------------------------------------------
 
 def check_nba():
@@ -928,6 +1354,8 @@ def check_nba():
     check("nba/progress every change", len(every) == 7, every)
     check("nba/progress at milestones only",
           [v for k, v in miles if k == PROGRESS] == [6, 11, 16] and miles[-1][0] != PROGRESS, miles)
+    bust = cards("milestones", [0, 1, 3], goal=2.0, direction=UNDER)
+    check("nba/a busted under always shows", bust and bust[-1][1] == 3, bust)
 
     if EMULATE:
         raised = []
@@ -1026,10 +1454,13 @@ def main():
     check_config()
     check_render(quick=args.quick)
     check_alerts()
+    check_containment()
     check_demo()
     if not args.quick:
         check_budget()
     check_wall(quick=args.quick)
+    check_idle()
+    check_weeks()
     check_nba()
     check_assets()
 

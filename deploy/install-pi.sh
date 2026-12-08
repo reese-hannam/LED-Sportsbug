@@ -170,7 +170,7 @@ if ! done_with apt; then
   # avahi-daemon: makes sportsbug.local resolve from a phone on any network.
   apt-get install -y --no-install-recommends \
     git build-essential python3-dev python3-venv python3-pip cython3 \
-    cmake ninja-build avahi-daemon network-manager
+    cmake ninja-build avahi-daemon network-manager iw
   mark apt
 fi
 
@@ -379,10 +379,10 @@ $(printf '\033[1m== Done. A few steps left\033[0m')
   perfect health while the panel stays black.
 
   After that the panel runs on its own, every power-up, no login needed.
-  From your phone on the same Wi-Fi:   http://sportsbug.local:8080
+  From your phone on the same Wi-Fi:   http://sportsbug.local
 
   If it can't find a network it makes its own: join SPORTSBUG (password
-  scoreboard) and open http://10.42.0.1:8080
+  scoreboard) and open http://10.42.0.1
 
   Useful later:
     journalctl -u sportsbug -f          what it's doing

@@ -19,6 +19,8 @@ guarantees you can always tell who is playing.
 """
 
 import os
+import threading
+from collections import OrderedDict
 
 ASSETS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -29,8 +31,15 @@ ASSETS = os.path.join(
 # artwork explicitly. College is 12 because its rank column takes the room.
 BUG_SIZE = {"nfl": 16, "mlb": 16, "nba": 16, "cfb": 12}
 
-# (sport, key) -> [(x, y, (r, g, b))] or None when there's no artwork.
-_cache: dict = {}
+# (sport, key, size) -> [(x, y, (r, g, b))] or None when there's no artwork.
+# Least recently used first. Bounded: a college season passes through a few
+# hundred crests at two or three sizes, and a 28px one is ~70KB as a pixel
+# list -- left to grow, that's tens of MB held for the life of the process on
+# a 1GB Pi. The cap holds a full Saturday's worth, so the rotation never
+# reloads from disk in steady state.
+_cache: OrderedDict = OrderedDict()
+CACHE_MAX = 300
+_cache_lock = threading.Lock()
 
 
 def _load(sport: str, key: str, size: int):
@@ -77,10 +86,19 @@ def logo(sport: str, abbrev: str, size: int | None = None):
     if not abbrev:
         return None
     size = size or BUG_SIZE.get(sport, 16)
+    abbrev = str(abbrev)
     ident = (sport, abbrev.upper(), size)
-    if ident not in _cache:
-        _cache[ident] = _load(sport, abbrev, size)
-    return _cache[ident]
+    # Locked: the render loop and the web server's face previews both draw
+    # logos, and an eviction landing between another thread's lookup and
+    # its move_to_end() would raise KeyError there.
+    with _cache_lock:
+        if ident in _cache:
+            _cache.move_to_end(ident)
+            return _cache[ident]
+        pixels = _cache[ident] = _load(sport, abbrev, size)
+        while len(_cache) > CACHE_MAX:
+            _cache.popitem(last=False)
+        return pixels
 
 
 def draw(canvas, sport: str, abbrev: str, x: int, y: int, size: int | None = None) -> bool:

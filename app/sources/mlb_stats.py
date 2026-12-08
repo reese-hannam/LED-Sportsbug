@@ -12,23 +12,39 @@ import time
 
 import requests
 
+from .base import get_json, trim_oldest
+
 
 BOXSCORE = "https://statsapi.mlb.com/api/v1/game/{pk}/boxscore"
 TEAMS = "https://statsapi.mlb.com/api/v1/teams"
 ROSTER = "https://statsapi.mlb.com/api/v1/teams/{team_id}/roster"
 
 # Same ?fields= trick as BatterLines in mlb.py. The full boxscore is ~170KB;
-# this trims it to just what player_stats()/game_players() actually read.
+# this trims it to just what player_stats()/game_players() actually read --
+# EVERY field they read: a name missing here is silently absent from the
+# response, which is how "Pitches Thrown" props sat at "-" all game and then
+# settled as a loss (numberOfPitches was read but never requested).
 BOX_FIELDS = (
     "teams,away,home,team,abbreviation,players,person,id,fullName,"
     "position,abbreviation,stats,batting,pitching,"
     "atBats,hits,doubles,triples,homeRuns,rbi,runs,baseOnBalls,strikeOuts,"
     "stolenBases,totalBases,plateAppearances,hitByPitch,sacFlies,"
-    "earnedRuns,inningsPitched,outs,battersFaced"
+    "earnedRuns,inningsPitched,outs,battersFaced,numberOfPitches"
 )
 
 STATS_TTL = 15.0
 ROSTER_TTL = 3600.0
+
+# Most box scores / rosters kept at once -- a full slate is 15 games, and the
+# process runs all season. Oldest are dropped first.
+BOX_CACHE_MAX = 32
+ROSTER_CACHE_MAX = 40
+
+# How long a failed team-list lookup waits before trying again. It used to be
+# remembered as empty for the life of the process, which left the MLB roster
+# picker blank until a restart after one bad request at boot.
+TEAMS_RETRY_SECONDS = 300.0
+EMPTY_TTL = 30.0
 
 # statsapi uses AZ/ATH already, matching MLB_TEAMS -- but be defensive about
 # common aliases anyway (e.g. ARI is a widely-seen alternate for AZ).
@@ -264,19 +280,20 @@ class MLBPlayerStats:
 
         box: dict = {}
         try:
-            r = self._session.get(
-                BOXSCORE.format(pk=game_pk), params={"fields": BOX_FIELDS}, timeout=10
-            )
-            r.raise_for_status()
-            box = r.json() or {}
+            box = get_json(self._session, BOXSCORE.format(pk=game_pk), {"fields": BOX_FIELDS})
         except (requests.RequestException, ValueError):
             # A failed lookup must never take the scoreboard down -- fall
             # back to whatever's cached (even if stale) or an empty dict.
+            # Re-stamped so a down endpoint is retried once per TTL, not on
+            # every prop of every poll.
             if hit:
+                self._cache[key] = (time.time(), hit[1])
                 return hit[1]
             box = {}
 
+        self._cache.pop(key, None)  # re-insert as newest
         self._cache[key] = (time.time(), box)
+        trim_oldest(self._cache, BOX_CACHE_MAX)
         return box
 
     def stats_for(self, game_pk, player_id) -> dict[str, float]:
@@ -301,23 +318,26 @@ class _Roster:
         self._ttl = ttl
         self._session = requests.Session()
         self._team_ids: dict[str, int] | None = None
+        self._teams_failed_at = 0.0
         self._cache: dict[str, tuple[float, list[dict]]] = {}
 
     def _abbrev_to_id(self, abbrev: str) -> int | None:
-        if self._team_ids is None:
+        if not self._team_ids and time.time() - self._teams_failed_at >= TEAMS_RETRY_SECONDS:
             ids: dict[str, int] = {}
             try:
-                r = self._session.get(TEAMS, params={"sportId": 1}, timeout=10)
-                r.raise_for_status()
-                for t in r.json().get("teams", []):
-                    ab = t.get("abbreviation")
-                    tid = t.get("id")
+                data = get_json(self._session, TEAMS, {"sportId": 1})
+                for t in data.get("teams") or []:
+                    ab = (t or {}).get("abbreviation")
+                    tid = (t or {}).get("id")
                     if ab and tid is not None:
                         ids[ab] = tid
-            except (requests.RequestException, ValueError):
+            except (requests.RequestException, ValueError, AttributeError):
                 ids = {}
-            self._team_ids = ids
-        return self._team_ids.get(abbrev)
+            if ids:
+                self._team_ids = ids
+            else:
+                self._teams_failed_at = time.time()
+        return (self._team_ids or {}).get(abbrev)
 
     def get(self, team_abbrev: str) -> list[dict]:
         if not team_abbrev:
@@ -326,19 +346,21 @@ class _Roster:
         abbrev = _ABBREV_ALIASES.get(abbrev, abbrev)
 
         hit = self._cache.get(abbrev)
-        if hit and time.time() - hit[0] < self._ttl:
+        # An empty roster is almost always a failed request, not the truth --
+        # caching it for the full hour left the bet form saying "no players".
+        if hit and time.time() - hit[0] < (self._ttl if hit[1] else EMPTY_TTL):
             return hit[1]
 
         result: list[dict] = []
         try:
             team_id = self._abbrev_to_id(abbrev)
             if team_id is None:
-                self._cache[abbrev] = (time.time(), result)
+                # Not cached: an unknown abbreviation is either a typo (cheap
+                # to re-ask) or the team list failing (which throttles itself).
                 return result
-            r = self._session.get(ROSTER.format(team_id=team_id), timeout=10)
-            r.raise_for_status()
-            for entry in r.json().get("roster", []):
-                person = entry.get("person") or {}
+            data = get_json(self._session, ROSTER.format(team_id=team_id))
+            for entry in data.get("roster") or []:
+                person = (entry or {}).get("person") or {}
                 result.append(
                     {
                         "id": person.get("id"),
@@ -346,10 +368,14 @@ class _Roster:
                         "position": (entry.get("position") or {}).get("abbreviation", ""),
                     }
                 )
-        except (requests.RequestException, ValueError, KeyError, TypeError):
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            # Keep serving the last good roster rather than an empty picker.
+            if hit:
+                return hit[1]
             result = []
 
         self._cache[abbrev] = (time.time(), result)
+        trim_oldest(self._cache, ROSTER_CACHE_MAX)
         return result
 
 

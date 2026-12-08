@@ -6,6 +6,7 @@ only ever mutates settings; it never touches the matrix directly.
 """
 
 import datetime
+import math
 import threading
 import time
 import uuid
@@ -30,6 +31,9 @@ from .sources.base import Game, FINAL, PRE, sort_games
 from .sources.replay import list_recordings
 from .sources.teams import teams as team_roster
 
+# Sports scheduled in weeks rather than days -- see rotation().
+WEEKLY_SPORTS = ("nfl", "cfb")
+
 
 def _logo_counts() -> dict:
     """How much artwork is actually on disk, so the UI can say so rather than
@@ -39,6 +43,21 @@ def _logo_counts() -> dict:
         return {sport: logos.available(sport) for sport in SPORTS}
     except Exception:
         return {}
+
+
+def _clamped(value, default, lo, hi):
+    """`value` as a number within [lo, hi], or `default` if it isn't one.
+
+    The same ranges the settings API enforces. A config file is something a
+    person can edit, and a brightness of 900 or a rotate time of 0 from it
+    used to go straight to the panel -- the matrix library refuses an
+    out-of-range brightness at startup, which under systemd is a crash loop.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if math.isnan(value):
+        return default
+    return type(default)(max(lo, min(hi, value)))
 
 
 def _cfb_conferences() -> list:
@@ -292,7 +311,9 @@ class AppState:
         })
 
     def apply(self, data: dict) -> None:
-        self._mode = data.get("mode", self._mode)
+        mode = data.get("mode")
+        if mode in SPORTS:
+            self._mode = mode
         stored_active = data.get("active_sports")
         if isinstance(stored_active, list):
             picked = [str(x) for x in stored_active if str(x) in SPORTS]
@@ -317,9 +338,10 @@ class AppState:
         look = data.get("schedule_look")
         if look in SCHEDULE_LOOKS:
             self.schedule_look = look
-        self.rotate_seconds = data.get("rotate_seconds", self.rotate_seconds)
-        self.brightness = data.get("brightness", self.brightness)
-        self.include_finished = data.get("include_finished", self.include_finished)
+        self.rotate_seconds = _clamped(data.get("rotate_seconds"), float(self.rotate_seconds),
+                                       2.0, 120.0)
+        self.brightness = _clamped(data.get("brightness"), int(self.brightness), 1, 100)
+        self.include_finished = bool(data.get("include_finished", self.include_finished))
         stored_only = data.get("favorites_only")
         if isinstance(stored_only, dict):
             self.favorites_only = {s_: bool(stored_only.get(s_, False)) for s_ in SPORTS}
@@ -331,10 +353,13 @@ class AppState:
         elif stored_logos is not None:
             # An older config stored one bool for every sport.
             self.show_logos = {s_: bool(stored_logos) for s_ in SPORTS}
-        self.alerts_enabled = data.get("alerts_enabled", self.alerts_enabled)
-        self.alert_seconds = data.get("alert_seconds", self.alert_seconds)
-        self.replay_speed = data.get("replay_speed", self.replay_speed)
-        self.broadcast_delay = data.get("broadcast_delay", self.broadcast_delay)
+        self.alerts_enabled = bool(data.get("alerts_enabled", self.alerts_enabled))
+        self.alert_seconds = _clamped(data.get("alert_seconds"), float(self.alert_seconds),
+                                      2.0, 60.0)
+        self.replay_speed = _clamped(data.get("replay_speed"), float(self.replay_speed),
+                                     0.5, 60.0)
+        self.broadcast_delay = _clamped(data.get("broadcast_delay"),
+                                        float(self.broadcast_delay), 0.0, 300.0)
         self.bets.load(data)
         self.fantasy.load(data)
         self.parlay_context = bool(data.get("parlay_context", self.parlay_context))
@@ -351,8 +376,10 @@ class AppState:
             ("fantasy", F_CATEGORIES, self.fantasy_styles, self.fantasy_durations, F_DURATION),
             ("bet", B_CATEGORIES, self.bet_styles, self.bet_durations, B_DURATION),
         ):
-            stored_styles = data.get(f"{key}_styles") or {}
-            stored_durations = data.get(f"{key}_durations") or {}
+            stored_styles = data.get(f"{key}_styles")
+            stored_durations = data.get(f"{key}_durations")
+            stored_styles = stored_styles if isinstance(stored_styles, dict) else {}
+            stored_durations = stored_durations if isinstance(stored_durations, dict) else {}
             for cat in cats:
                 if stored_styles.get(cat) in ("full", "banner", "off"):
                     styles[cat] = stored_styles[cat]
@@ -361,9 +388,12 @@ class AppState:
                     durations[cat] = max(MIN_DURATION, min(MAX_DURATION, val))
                 except (TypeError, ValueError):
                     pass
-        favs = data.get("favorites") or {}
+        favs = data.get("favorites")
+        favs = favs if isinstance(favs, dict) else {}
         for sport in SPORTS:
-            self.favorites[sport] = list(favs.get(sport, []))
+            picks = favs.get(sport)
+            self.favorites[sport] = ([str(a).upper() for a in picks]
+                                     if isinstance(picks, list) else [])
         stored_filters = data.get("cfb_filters")
         if isinstance(stored_filters, list):
             # Validated on the way in as well as at the API, so a hand-edited or
@@ -434,21 +464,22 @@ class AppState:
             valid_ids = {c["id"] for c in self.countdowns}
             faces = []
             for f in stored_faces:
-                if not isinstance(f, dict) or f.get("layout") not in lifestyle_faces.LAYOUTS:
+                if not isinstance(f, dict) or not isinstance(f.get("layout"), str) \
+                        or f["layout"] not in lifestyle_faces.LAYOUTS:
                     continue
                 n = lifestyle_faces.slot_count(f["layout"])
-                slots = f.get("slots") or []
+                slots = f.get("slots") if isinstance(f.get("slots"), list) else []
                 cleaned = []
                 for i in range(n):
                     slot = slots[i] if i < len(slots) and isinstance(slots[i], dict) else {}
                     kind = slot.get("kind")
-                    if kind not in lifestyle_faces.COMPLICATIONS:
+                    if not isinstance(kind, str) or kind not in lifestyle_faces.COMPLICATIONS:
                         cleaned.append({})
                         continue
                     entry = {"kind": kind}
                     if kind == "countdown":
                         cid = slot.get("countdown_id")
-                        entry["countdown_id"] = cid if cid in valid_ids else None
+                        entry["countdown_id"] = cid if isinstance(cid, str) and cid in valid_ids else None
                     cleaned.append(entry)
                 faces.append({
                     "id": str(f.get("id") or uuid.uuid4().hex[:8]),
@@ -471,8 +502,14 @@ class AppState:
                                if f]
         else:
             # First run of v2: carry the v1 lifestyle screens across as faces,
-            # or start from the two default faces if there weren't any.
-            self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
+            # or start from the two default faces if there weren't any. A v1
+            # file too mangled to migrate still has to boot, so anything that
+            # raises here just means starting from the defaults.
+            try:
+                self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
+            except Exception as e:  # noqa: BLE001 -- a bad old config must not stop boot
+                print(f"config: v1 screens not migrated: {type(e).__name__}: {e}", flush=True)
+                self.wall_faces = wall_faces.defaults()
 
     # -- mode ---------------------------------------------------------------
 
@@ -578,11 +615,9 @@ class AppState:
                 continue
             with self._lock:
                 games = list(self._recap_games.get(sport, []))
-            if self.favorites_only.get(sport):
-                games = [g for g in games if self.is_favorite_game(g)]
-            elif sport == "cfb":
+            if sport == "cfb":
                 games = self._cfb_narrow(games)
-            out.extend(games)
+            out.extend(self._focus(sport, games))
         return out
 
     def set_error(self, msg: str) -> None:
@@ -660,34 +695,29 @@ class AppState:
     def _blocks(self) -> list[list[Game]]:
         """Each active sport's games, in selection order, already narrowed.
 
-        The single place every "which games" rule is applied, so the panel and
-        the control center cannot disagree about what's in play -- they did
-        once, and the list showing all 99 college games while the panel rotated
-        25 made it look like favourites weren't surviving the filter.
+        The single place the college category filter is applied, so the panel
+        and the control center cannot disagree about what's in play -- they
+        did once, and the list showing all 99 college games while the panel
+        rotated 25 made it look like favourites weren't surviving the filter.
 
-        Two rules, per sport:
-
-          * `favorites_only` cuts the sport to games involving a favourite. It
-            supersedes the college category filter rather than combining with
-            it -- "only my teams" is already the narrowest thing you can ask
-            for, and intersecting it with a conference could only ever remove
-            teams you explicitly picked.
-          * otherwise college narrows by the selected categories.
-
-        With `favorites_only` on and NO favourites set for that sport, the
-        sport contributes nothing. That reads as harsh, but the alternative --
-        quietly showing everything -- makes the switch look broken, and the
-        control center says so next to the toggle.
+        The favourite-team focus is NOT applied here: it depends on what's
+        live, so it belongs to rotation() (see _focus).
         """
         out = []
         for sport in self.active_sports:
             games = [g for g in self.games if g.sport == sport]
-            if self.favorites_only.get(sport):
-                games = [g for g in games if self.is_favorite_game(g)]
-            elif sport == "cfb":
+            if sport == "cfb":
                 games = self._cfb_narrow(games)
             out.append(games)
         return out
+
+    def _focus(self, sport: str, games: list[Game]) -> list[Game]:
+        """With "only my teams" on for this sport: just the favourites' games,
+        when there are any. A favourite with nothing on that list (a bye week,
+        an off day) leaves the list alone rather than blanking the sport."""
+        if not self.favorites_only.get(sport):
+            return games
+        return [g for g in games if self.is_favorite_game(g)] or games
 
     def visible_games(self) -> list[Game]:
         """Every game the panel could show -- what the control center lists.
@@ -710,50 +740,62 @@ class AppState:
         top 50 / conferences) -- a full FBS Saturday is ~99 games, useless to
         rotate through. Favourite teams always survive that filter.
 
-        When nothing anywhere is live, `schedule_mode` cycles each sport's
-        UPCOMING games instead -- today's slate for baseball, the week's
-        schedule for football -- rather than leaving the panel idle.
+        "Only my teams" (`favorites_only`, per sport): while a favourite is
+        live, the panel rotates ONLY the favourites that are live, every other
+        game drops out. Otherwise that sport's scores and schedule narrow to
+        the favourites' games (see _focus).
 
-        `schedule_with_live` widens that to the case where something IS live,
-        and it is per SPORT: the live games come first within their sport, then
-        that sport's upcoming ones, but only for the sports it is switched on
-        for. That split is the point -- with two baseball games on you may want
-        those two plus the NFL's week ahead, and specifically NOT the rest of
-        today's baseball.
+        When nothing anywhere is live, each sport shows its scores, then what's
+        coming up (`schedule_mode`, "Upcoming games"):
 
-        Off everywhere by default, because the usual reason this is on a wall
+          * Football works in weeks. Until the week's last game is over, its
+            finals so far are the scores (Sunday's results on a Monday with a
+            night game still to come). Once it's over the source moves on to
+            next week, and the week that just finished shows only with
+            "Last week's results" (`recap`) on.
+          * Baseball and basketball work in days: today's finals drop out
+            once there's a schedule to show, and `recap` adds yesterday's.
+
+        `schedule_with_live` keeps a sport's upcoming games in the rotation
+        while something IS live, per SPORT: the two baseball games that are on
+        plus the NFL's week ahead, and specifically NOT the rest of today's
+        baseball. Off by default, because the usual reason this is on a wall
         during a game is to watch THAT game.
         """
         blocks = self._blocks()
+        sports = self.active_sports
         everything = [g for b in blocks for g in b]
         if self.include_finished:
-            return everything
+            return [g for sport, b in zip(sports, blocks) for g in self._focus(sport, b)]
 
         live = [g for b in blocks for g in b if g.is_live]
         if live:
+            mine = [g for sport, b in zip(sports, blocks) if self.favorites_only.get(sport)
+                    for g in b if g.is_live and self.is_favorite_game(g)]
+            if mine:
+                return mine
             # Per block, not live-then-everything-upcoming: keeping each
             # sport's live and scheduled games together is what stops the
-            # rotation flipping league every ten seconds. And per SPORT,
-            # because "the two baseball games that are on, plus the NFL
-            # schedule" is a different ask from "everything upcoming" -- you
-            # are watching one league and browsing another.
+            # rotation flipping league every ten seconds.
             out = []
-            for sport, b in zip(self.active_sports, blocks):
+            for sport, b in zip(sports, blocks):
                 out += [g for g in b if g.is_live]
                 if self.schedule_with_live.get(sport):
-                    out += [g for g in b if g.state == PRE]
+                    out += self._focus(sport, [g for g in b if g.state == PRE])
             return out or live
 
-        # Nothing live. Sport by sport: last week's results (if asked for),
-        # then what's coming up. Games that finished this week drop out --
-        # yesterday's final is not a schedule. If that leaves nothing, fall
-        # back to the full slate so the panel still has something to draw.
+        # Nothing live. If that leaves nothing at all, fall back to the full
+        # slate so the panel still has something to draw.
         recap = self.recap_games()
         out = []
-        for sport, b in zip(self.active_sports, blocks):
-            out += [g for g in recap if g.sport == sport]
+        for sport, b in zip(sports, blocks):
+            finals = [g for g in b if g.state == FINAL]
+            if sport in WEEKLY_SPORTS and finals:
+                out += self._focus(sport, finals)
+            else:
+                out += [g for g in recap if g.sport == sport]
             if self.schedule_mode:
-                out += [g for g in b if g.state == PRE]
+                out += self._focus(sport, [g for g in b if g.state == PRE])
         return out or everything
 
     def pinned(self) -> Game | None:
@@ -920,7 +962,12 @@ class AppState:
     def order_wall_faces(self, ids: list) -> None:
         with self._lock:
             rank = {fid: i for i, fid in enumerate(ids)}
-            self.wall_faces.sort(key=lambda f: rank.get(f["id"], len(rank)))
+            # A new list rather than sort() in place: CPython empties a list
+            # while sorting it, so the render loop reading the faces at that
+            # instant saw NONE, decided the rotation had changed, and jumped
+            # back to the first face.
+            self.wall_faces = sorted(self.wall_faces,
+                                     key=lambda f: rank.get(f["id"], len(rank)))
         self.persist()
 
     def wall_team_sports(self) -> set:

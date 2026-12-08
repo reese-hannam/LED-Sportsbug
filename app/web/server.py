@@ -7,11 +7,13 @@ polling fetch. It has to be usable from a phone over the Pi's own Wi-Fi.
 import os
 import threading
 import time
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi import Response
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 from ..bets import Bet, OVER, UNDER, normalize_goal
 from ..config import SPORTS, BET_SPORTS
@@ -31,83 +33,92 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
 
+# Size limits on everything the page can send. The UI never comes close to
+# them; they exist so one bad (or hostile) request can't make the device
+# write a huge config.json to its SD card.
+_ID = 64        # any id or short key in a path or body
+_NAME = 64      # names people type
+_SHORT = 16     # sport keys, directions, team abbreviations
+_MANY = 200     # lists of ids
+
+
 class NewBet(BaseModel):
-    sport: str
-    game_id: str
-    player_id: str
-    player_name: str
-    team: str
-    stat: str
-    direction: str
+    sport: str = Field(max_length=_SHORT)
+    game_id: str = Field(max_length=_ID)
+    player_id: str = Field(max_length=_ID)
+    player_name: str = Field(max_length=_NAME)
+    team: str = Field(max_length=_SHORT)
+    stat: str = Field(max_length=_ID)
+    direction: str = Field(max_length=_SHORT)
     # The number to reach (over) or not pass (under). Whole numbers; a book
     # line typed out of habit is rounded to the goal it implies -- see
     # bets.normalize_goal. Optional only because a fixed-goal market like
     # anytime TD has nothing to ask.
-    goal: float | None = None
-    parlay_id: str | None = None
+    goal: float | None = Field(default=None, allow_inf_nan=False, le=100000)
+    parlay_id: str | None = Field(default=None, max_length=_ID)
 
 
 class NewParlay(BaseModel):
-    name: str = "Parlay"
-    bet_ids: list[str] = []
+    name: str = Field(default="Parlay", max_length=_NAME)
+    bet_ids: list[Annotated[str, Field(max_length=_ID)]] = Field(default=[], max_length=_MANY)
 
 
 class NewFantasyTeam(BaseModel):
-    name: str = "My Team"
+    name: str = Field(default="My Team", max_length=_NAME)
 
 
 class NewFantasyPlayer(BaseModel):
-    team_id: str
-    athlete_id: str
-    name: str
-    position: str
-    team: str = ""
+    team_id: str = Field(max_length=_ID)
+    athlete_id: str = Field(max_length=_ID)
+    name: str = Field(max_length=_NAME)
+    position: str = Field(max_length=_SHORT)
+    team: str = Field(default="", max_length=_SHORT)
 
 
 class AlertPrefs(BaseModel):
-    styles: dict = {}
-    durations: dict = {}
+    styles: dict = Field(default={}, max_length=50)
+    durations: dict = Field(default={}, max_length=50)
 
 
 class ParlayContext(BaseModel):
     enabled: bool | None = None
-    page_seconds: float | None = None
+    page_seconds: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class ProgressPace(BaseModel):
-    pace: str
+    pace: str = Field(max_length=16)
 
 
 class ActiveSports(BaseModel):
-    sports: list[str] = []
+    sports: list[Annotated[str, Field(max_length=_SHORT)]] = Field(default=[], max_length=10)
 
 
 class CFBFilters(BaseModel):
-    filters: list = []
+    filters: list[Annotated[str, Field(max_length=_ID)]] = Field(default=[], max_length=_MANY)
 
 
 class NewCountdown(BaseModel):
-    label: str = ""
-    target_iso: str
+    label: str = Field(default="", max_length=_NAME)
+    target_iso: str = Field(max_length=40)
 
 
 class FaceSlot(BaseModel):
-    kind: str
-    countdown_id: str | None = None
+    kind: str = Field(max_length=_ID)
+    countdown_id: str | None = Field(default=None, max_length=_ID)
 
 
 class NewFace(BaseModel):
-    name: str = "Face"
-    layout: str
-    slots: list[FaceSlot] = []
+    name: str = Field(default="Face", max_length=_NAME)
+    layout: str = Field(max_length=_ID)
+    slots: list[FaceSlot] = Field(default=[], max_length=16)
 
 
 class WeatherLocation(BaseModel):
-    location: str
+    location: str = Field(max_length=100)
 
 
 class WallOrder(BaseModel):
-    ids: list[str] = []
+    ids: list[Annotated[str, Field(max_length=_ID)]] = Field(default=[], max_length=_MANY)
 
 
 class WallPreview(BaseModel):
@@ -118,46 +129,60 @@ class WallPreview(BaseModel):
 
 
 class WifiCredentials(BaseModel):
-    ssid: str
-    password: str | None = None
+    # 32 bytes is the most an SSID can be; 63 characters (or 64 hex digits)
+    # the most a WPA password can be.
+    ssid: str = Field(max_length=32)
+    password: str | None = Field(default=None, max_length=64)
 
 
 class Settings(BaseModel):
-    show_logos: dict | None = None
-    favorites_only: dict | None = None
-    schedule_look: str | None = None
-    rotate_seconds: float | None = None
+    show_logos: dict | None = Field(default=None, max_length=10)
+    favorites_only: dict | None = Field(default=None, max_length=10)
+    schedule_look: str | None = Field(default=None, max_length=_ID)
+    rotate_seconds: float | None = Field(default=None, allow_inf_nan=False)
     brightness: int | None = None
     include_finished: bool | None = None
-    schedule_with_live: dict | None = None
-    recap: dict | None = None
+    schedule_with_live: dict | None = Field(default=None, max_length=10)
+    recap: dict | None = Field(default=None, max_length=10)
     bets_in_rotation: bool | None = None
-    nfl_seasontype: int | None = None
-    nfl_year: int | None = None
-    nfl_week: int | None = None
-    replay_speed: float | None = None
+    nfl_seasontype: int | None = Field(default=None, ge=1, le=4)
+    # 0 means "the current one" -- see the refetch loop at the end.
+    nfl_year: int | None = Field(default=None, ge=0, le=2100)
+    nfl_week: int | None = Field(default=None, ge=0, le=30)
+    replay_speed: float | None = Field(default=None, allow_inf_nan=False)
     alerts_enabled: bool | None = None
-    alert_seconds: float | None = None
-    broadcast_delay: float | None = None
-    mlb_date: str | None = None
+    alert_seconds: float | None = Field(default=None, allow_inf_nan=False)
+    broadcast_delay: float | None = Field(default=None, allow_inf_nan=False)
+    mlb_date: str | None = Field(default=None, max_length=10)
     lifestyle_mode: bool | None = None
     lifestyle_alerts: bool | None = None
     clock_enabled: bool | None = None
-    clock_style: str | None = None
+    clock_style: str | None = Field(default=None, max_length=_ID)
     clock_seconds: bool | None = None
     clock_show_date: bool | None = None
     clock_analog_digital: bool | None = None
-    lifestyle_colors: dict | None = None
-    lifestyle_scale: dict | None = None
+    lifestyle_colors: dict | None = Field(default=None, max_length=20)
+    lifestyle_scale: dict | None = Field(default=None, max_length=20)
     weather_enabled: bool | None = None
     weather_show_time: bool | None = None
     weather_show_conditions: bool | None = None
     weather_show_hilo: bool | None = None
     weather_show_sun: bool | None = None
-    weather_units: str | None = None
+    weather_units: str | None = Field(default=None, max_length=_SHORT)
     message_enabled: bool | None = None
-    message_text: str | None = None
-    wall_rotate_seconds: float | None = None
+    message_text: str | None = Field(default=None, max_length=1000)
+    wall_rotate_seconds: float | None = Field(default=None, allow_inf_nan=False)
+
+
+# How many of each thing one device keeps. Far past what anyone sets up, and
+# small enough that the config stays a quick write on the SD card.
+MAX_BETS = 200
+MAX_FANTASY_TEAMS = 20
+MAX_FANTASY_PLAYERS = 300
+MAX_COUNTDOWNS = 50
+MAX_FACES = 60
+MAX_FAVORITES = 200
+MAX_BODY_BYTES = 256 * 1024
 
 
 def create_app(state, display, queue) -> FastAPI:
@@ -165,6 +190,42 @@ def create_app(state, display, queue) -> FastAPI:
     app = FastAPI(title="LED Sports Bug", docs_url=None, redoc_url=None)
     from starlette.staticfiles import StaticFiles
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    # Device info, time zone and restart.
+    from .device import register as register_device
+    register_device(app, state, display)
+
+    # Errors the page can show as they are: one plain sentence in `detail`.
+    # FastAPI's own 422 carries a list there, which the page can only turn
+    # into "That didn't work (422)".
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(request: Request, exc: RequestValidationError):
+        errs = exc.errors()
+        first = errs[0] if errs else {}
+        field = next((str(x) for x in reversed(first.get("loc") or ()) if isinstance(x, str)
+                      and x not in ("body", "query", "path")), "")
+        msg = str(first.get("msg") or "invalid request")
+        return JSONResponse({"detail": f"{field}: {msg}" if field else msg}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def server_error(request: Request, exc: Exception):
+        return JSONResponse({"detail": "Something went wrong on the SportsBug. Try again."},
+                            status_code=500)
+
+    # The page, its script and the state it polls are text, and shrink about
+    # 4x. Level 5 keeps the Pi's CPU cost near nothing for that saving.
+    from starlette.middleware.gzip import GZipMiddleware
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+    @app.middleware("http")
+    async def body_limit(request: Request, call_next):
+        # Nothing the page sends is more than a few KB.
+        try:
+            size = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            size = 0
+        if size > MAX_BODY_BYTES:
+            return JSONResponse({"detail": "That request is too large."}, status_code=413)
+        return await call_next(request)
 
     @app.get("/manifest.json")
     def manifest():
@@ -180,7 +241,7 @@ def create_app(state, display, queue) -> FastAPI:
         from fastapi.responses import HTMLResponse
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
             html = f.read()
-        for name in ("app.js", "app.css"):
+        for name in ("app.js", "device.js", "app.css"):
             stamp = int(os.path.getmtime(os.path.join(STATIC, name)))
             html = html.replace(f"/static/{name}", f"/static/{name}?v={stamp}")
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
@@ -206,6 +267,11 @@ def create_app(state, display, queue) -> FastAPI:
     def favorite(sport: str, abbrev: str):
         if sport not in SPORTS:
             raise HTTPException(400, f"unknown sport: {sport}")
+        if not abbrev.strip() or len(abbrev) > _SHORT:
+            raise HTTPException(400, "that isn't a team")
+        favs = state.favorites.get(sport) or []
+        if abbrev.upper() not in favs and len(favs) >= MAX_FAVORITES:
+            raise HTTPException(409, f"That's the most favorites a sport can have ({MAX_FAVORITES}).")
         on = state.toggle_favorite(sport, abbrev)
         return {"ok": True, "favorite": on, "favorites": state.favorites[sport]}
 
@@ -283,6 +349,8 @@ def create_app(state, display, queue) -> FastAPI:
     @app.get("/api/bets/catalog")
     def bets_catalog(sport: str):
         """Stat types available for a sport, for the picker's stat dropdown."""
+        if sport not in BET_SPORTS:
+            raise HTTPException(400, f"unknown sport: {sport}")
         return {"stats": stat_catalog(sport)}
 
     @app.get("/api/bets/roster")
@@ -292,6 +360,10 @@ def create_app(state, display, queue) -> FastAPI:
         Defaults to the curated common-bets list (NFL only); pass full=true
         for the "someone made an unusual bet" escape hatch to the whole roster.
         """
+        if sport not in BET_SPORTS:
+            raise HTTPException(400, f"unknown sport: {sport}")
+        if not team.strip() or len(team) > _SHORT:
+            raise HTTPException(400, "pick a team")
         if not full:
             curated = curated_roster(sport, team)
             if curated:
@@ -325,6 +397,13 @@ def create_app(state, display, queue) -> FastAPI:
                 raise HTTPException(400, "a goal can't be negative")
             if direction == OVER and goal < 1:
                 raise HTTPException(400, "an over needs a goal of at least 1")
+        if len(state.bets.bets) >= MAX_BETS:
+            raise HTTPException(409, f"That's the most bets the SportsBug can track ({MAX_BETS}). "
+                                     "Delete some old ones first.")
+        if b.parlay_id and not any(p.id == b.parlay_id for p in state.bets.parlays):
+            raise HTTPException(404, "that parlay no longer exists")
+        if not b.game_id or not b.player_id or not b.player_name.strip():
+            raise HTTPException(400, "pick a game and a player")
 
         bet = state.bets.add(Bet(
             sport=b.sport,
@@ -333,7 +412,8 @@ def create_app(state, display, queue) -> FastAPI:
             # 32, not 16: the old cut stored "CHRISTIAN MCCAFF", which every
             # renderer then abbreviated to "C.MCCAFF". Renderers fit names to
             # the space they have; storage shouldn't pre-empt that.
-            player_name=b.player_name.upper()[:32],
+            # Stored as spelled ("CeeDee", "McCaffrey"); the panel capitalizes.
+            player_name=b.player_name.strip()[:32],
             team=b.team.upper(),
             stat=b.stat,
             stat_label=market["label"],
@@ -346,9 +426,10 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.delete("/api/bets/{bet_id}")
     def delete_bet(bet_id: str):
-        removed = state.bets.remove(bet_id)
+        if not state.bets.remove(bet_id):
+            raise HTTPException(404, "that bet was already deleted")
         state.persist()
-        return {"ok": removed}
+        return {"ok": True}
 
     @app.post("/api/bets/clear")
     def clear_bets():
@@ -360,34 +441,49 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.post("/api/parlays")
     def add_parlay(p: NewParlay):
-        if not p.bet_ids:
+        known = {b.id for b in state.bets.bets}
+        legs = [i for i in dict.fromkeys(p.bet_ids) if i in known]
+        if not legs:
             raise HTTPException(400, "a parlay needs at least one leg")
-        parlay = state.bets.add_parlay(p.name, p.bet_ids)
+        parlay = state.bets.add_parlay(p.name.strip()[:24] or "Parlay", legs)
         state.persist()
         return {"ok": True, "parlay": parlay.id}
 
     @app.delete("/api/parlays/{parlay_id}")
     def delete_parlay(parlay_id: str, drop_legs: bool = False):
+        if not any(p.id == parlay_id for p in state.bets.parlays):
+            raise HTTPException(404, "that parlay no longer exists")
         state.bets.remove_parlay(parlay_id, drop_legs=drop_legs)
         state.persist()
         return {"ok": True}
 
     # -- fantasy ------------------------------------------------------------
 
+    def _fantasy_team_or_404(team_id: str):
+        if not any(t.id == team_id for t in state.fantasy.teams):
+            raise HTTPException(404, "that team no longer exists")
+
     @app.post("/api/fantasy/teams")
     def add_fantasy_team(t: NewFantasyTeam):
+        if len(state.fantasy.teams) >= MAX_FANTASY_TEAMS:
+            raise HTTPException(409, f"That's the most fantasy teams the SportsBug can follow "
+                                     f"({MAX_FANTASY_TEAMS}).")
         team = state.fantasy.add_team(t.name)
         state.persist()
         return {"ok": True, "team": team.id}
 
     @app.delete("/api/fantasy/teams/{team_id}")
     def delete_fantasy_team(team_id: str):
+        _fantasy_team_or_404(team_id)
         state.fantasy.remove_team(team_id)
         state.persist()
         return {"ok": True}
 
     @app.post("/api/fantasy/teams/{team_id}/rename")
     def rename_fantasy_team(team_id: str, t: NewFantasyTeam):
+        _fantasy_team_or_404(team_id)
+        if not t.name.strip():
+            raise HTTPException(400, "give the team a name")
         state.fantasy.rename_team(team_id, t.name)
         state.persist()
         return {"ok": True}
@@ -396,6 +492,11 @@ def create_app(state, display, queue) -> FastAPI:
     def add_fantasy_player(p: NewFantasyPlayer):
         if p.position not in POSITIONS:
             raise HTTPException(400, f"position must be one of {POSITIONS}")
+        _fantasy_team_or_404(p.team_id)
+        if len(state.fantasy.players) >= MAX_FANTASY_PLAYERS:
+            raise HTTPException(409, "That's the most fantasy players the SportsBug can follow.")
+        if not p.athlete_id or not p.name.strip():
+            raise HTTPException(400, "pick a player")
         # A team defense has no athlete to point at, so it's keyed by team.
         athlete_id = p.athlete_id
         if p.position == "DEF" and not athlete_id.startswith(DEF_PREFIX):
@@ -404,17 +505,21 @@ def create_app(state, display, queue) -> FastAPI:
         added = state.fantasy.add_player(p.team_id, FantasyPlayer(
             athlete_id=athlete_id, name=p.name[:24], position=p.position,
             team=(p.team or "").upper(),
+            # Switched on from the start: people add the players they want
+            # alerts for, and a silent bench default reads as "alerts broken".
+            starting=True,
         ))
         if added is None:
-            raise HTTPException(409, "unknown team, or that player is already on this roster")
+            raise HTTPException(409, "That player is already on this team.")
         state.persist()
         return {"ok": True, "player": added.id}
 
     @app.delete("/api/fantasy/players/{player_id}")
     def delete_fantasy_player(player_id: str):
-        removed = state.fantasy.remove_player(player_id)
+        if not state.fantasy.remove_player(player_id):
+            raise HTTPException(404, "that player was already removed")
         state.persist()
-        return {"ok": removed}
+        return {"ok": True}
 
     @app.post("/api/fantasy/players/{player_id}/starting")
     def toggle_starting(player_id: str):
@@ -426,14 +531,14 @@ def create_app(state, display, queue) -> FastAPI:
 
     def _apply_prefs(prefs, cats, styles, durations):
         for cat, style in (prefs.styles or {}).items():
-            if cat in cats and style in ("full", "banner", "off"):
+            if cat in cats and isinstance(style, str) and style in ("full", "banner", "off"):
                 styles[cat] = style
         for cat, secs in (prefs.durations or {}).items():
             if cat not in cats:
                 continue
             try:
                 durations[cat] = max(MIN_DURATION, min(MAX_DURATION, float(secs)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
         state.persist()
 
@@ -595,7 +700,7 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.get("/api/cfb/teams")
     def cfb_teams():
-        """FBS teams grouped by conference, for the favourites picker.
+        """FBS teams grouped by conference, for the favorites picker.
 
         134-odd teams as one flat list is unusable, so the picker gets them
         pre-grouped the way someone actually thinks about college football.
@@ -658,6 +763,9 @@ def create_app(state, display, queue) -> FastAPI:
     @app.post("/api/pin/{game_id}")
     def pin(game_id: str):
         # Same id twice is a toggle -- one control, two intents.
+        if game_id != state.pinned_id and not any(
+                g.id == game_id for g in state.games + state.recap_games()):
+            raise HTTPException(404, "that game isn't on the schedule any more")
         state.pinned_id = None if state.pinned_id == game_id else game_id
         return {"ok": True, "pinned_id": state.pinned_id}
 
@@ -669,6 +777,10 @@ def create_app(state, display, queue) -> FastAPI:
     @app.post("/api/replay/{recording_id}")
     def set_replay(recording_id: str):
         """`live` leaves replay mode; any other id starts that recording."""
+        if recording_id != "live":
+            from ..sources.replay import list_recordings
+            if not any(r.get("id") == recording_id for r in list_recordings()):
+                raise HTTPException(404, "no such recording")
         state.replay_id = None if recording_id == "live" else recording_id
         state.pinned_id = None
         # Replay is an NFL-only concept; don't blank the other sports' games.
@@ -708,6 +820,8 @@ def create_app(state, display, queue) -> FastAPI:
             raise HTTPException(400, "pick a network")
         ssid = c.ssid.strip()
         password = c.password or None
+        if password is not None and not 8 <= len(password) <= 64:
+            raise HTTPException(400, "Wi-Fi passwords are 8 to 63 characters.")
 
         # Answer FIRST, join afterwards.
         #
@@ -737,12 +851,20 @@ def create_app(state, display, queue) -> FastAPI:
     @app.post("/api/wifi/forget/{ssid}")
     def wifi_forget(ssid: str):
         from .. import wifi
-        return {"ok": wifi.forget(ssid)}
+        if not wifi.available():
+            raise HTTPException(501, "Wi-Fi control needs NetworkManager (nmcli)")
+        if ssid not in wifi.known():
+            raise HTTPException(404, "that network isn't saved")
+        ok = wifi.forget(ssid)
+        state.set_network({**wifi.status(), "known": wifi.known()})
+        return {"ok": ok}
 
     @app.post("/api/wifi/hotspot/{on}")
     def wifi_hotspot(on: str):
         """Raise or drop the setup hotspot by hand, for testing it."""
         from .. import wifi
+        if not wifi.available():
+            raise HTTPException(501, "Wi-Fi control needs NetworkManager (nmcli)")
         if on in ("0", "false", "off"):
             result = wifi.stop_hotspot()
             state.set_network({**wifi.status(), "known": wifi.known()})
@@ -756,9 +878,12 @@ def create_app(state, display, queue) -> FastAPI:
     @app.post("/api/weather/location")
     def set_weather_location(loc: WeatherLocation):
         from ..sources import weather as weather_source
+        if not loc.location.strip():
+            raise HTTPException(400, "enter a city or ZIP code")
         result = weather_source.geocode(loc.location)
         if result is None:
-            raise HTTPException(404, f"couldn't find a place called {loc.location!r}")
+            raise HTTPException(404, f"Couldn't find {loc.location.strip()}. Check the spelling, "
+                                     "or try a nearby city.")
         state.weather_location = loc.location.strip()
         state.set_weather_location(result["lat"], result["lon"], result["name"])
         return {"ok": True, "resolved_name": result["name"]}
@@ -769,20 +894,26 @@ def create_app(state, display, queue) -> FastAPI:
         try:
             datetime.datetime.fromisoformat(c.target_iso)
         except ValueError:
-            raise HTTPException(400, "target_iso must be an ISO datetime")
+            raise HTTPException(400, "pick a date and time")
+        if len(state.countdowns) >= MAX_COUNTDOWNS:
+            raise HTTPException(409, f"That's the most countdowns the SportsBug can keep "
+                                     f"({MAX_COUNTDOWNS}). Delete an old one first.")
         cd = state.add_countdown(c.label, c.target_iso)
         return {"ok": True, "countdown": cd["id"]}
 
     @app.delete("/api/countdowns/{countdown_id}")
     def delete_countdown(countdown_id: str):
-        removed = state.remove_countdown(countdown_id)
-        return {"ok": removed}
+        if not state.remove_countdown(countdown_id):
+            raise HTTPException(404, "that countdown was already deleted")
+        return {"ok": True}
 
     @app.post("/api/faces")
     def add_face(f: NewFace):
         from ..render import lifestyle_faces
         if f.layout not in lifestyle_faces.LAYOUTS:
             raise HTTPException(400, f"unknown layout: {f.layout}")
+        if len(state.faces) >= MAX_FACES:
+            raise HTTPException(409, "That's the most faces the SportsBug can keep.")
         n = lifestyle_faces.slot_count(f.layout)
         valid_cd_ids = {c["id"] for c in state.countdowns}
         slots = []
@@ -800,8 +931,9 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.delete("/api/faces/{face_id}")
     def delete_face(face_id: str):
-        removed = state.remove_face(face_id)
-        return {"ok": removed}
+        if not state.remove_face(face_id):
+            raise HTTPException(404, "no such face")
+        return {"ok": True}
 
     @app.post("/api/faces/{face_id}/active")
     def toggle_face_active(face_id: str, active: bool = True):
@@ -812,6 +944,13 @@ def create_app(state, display, queue) -> FastAPI:
 
     # -- the wall (v2) ---------------------------------------------------
 
+    def _face_body(face: dict) -> dict:
+        """A face from the page, with a template that's at least a name --
+        faces.clean_face looks it up in a dict, and a list there would 500."""
+        if not isinstance(face.get("template"), (str, type(None))):
+            face = {**face, "template": None}
+        return face
+
     def _png(data: bytes) -> Response:
         return Response(data, media_type="image/png",
                         headers={"Cache-Control": "no-store"})
@@ -820,7 +959,12 @@ def create_app(state, display, queue) -> FastAPI:
     def wall_create(face: dict):
         """Create a face. Send `template` alone to start from one."""
         from ..wall import faces as fc
-        if face.get("template") in fc.TEMPLATES and not face.get("widgets"):
+        face = _face_body(face)
+        if len(state.wall_faces) >= MAX_FACES:
+            raise HTTPException(409, f"That's the most faces the SportsBug can keep ({MAX_FACES}). "
+                                     "Delete one first.")
+        tpl = face.get("template")
+        if isinstance(tpl, str) and tpl in fc.TEMPLATES and not face.get("widgets"):
             face = {**fc.from_template(face["template"], face.get("name")),
                     **{k: v for k, v in face.items() if k in ("color", "accent")}}
         face.pop("id", None)
@@ -833,7 +977,7 @@ def create_app(state, display, queue) -> FastAPI:
     def wall_update(face_id: str, face: dict):
         if state.wall_face(face_id) is None:
             raise HTTPException(404, "no such face")
-        saved = state.save_wall_face({**face, "id": face_id})
+        saved = state.save_wall_face({**_face_body(face), "id": face_id})
         if saved is None:
             raise HTTPException(400, "that isn't a face")
         return {"ok": True, "face": saved}
@@ -851,7 +995,9 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.delete("/api/wall/faces/{face_id}")
     def wall_delete(face_id: str):
-        return {"ok": state.delete_wall_face(face_id)}
+        if not state.delete_wall_face(face_id):
+            raise HTTPException(404, "that face was already deleted")
+        return {"ok": True}
 
     @app.post("/api/wall/faces/{face_id}/active")
     def wall_active(face_id: str, active: bool = True):
@@ -893,7 +1039,7 @@ def create_app(state, display, queue) -> FastAPI:
     def wall_preview(p: WallPreview):
         """Render a face that hasn't been saved -- the editor's live view."""
         from ..wall import render as wall_render
-        face = wall_render.clean(p.face, state)
+        face = wall_render.clean(_face_body(p.face), state)
         if p.panel:
             display["wall_preview"] = (face, time.time() + 20)
         return _png(wall_render.png(face, state, fresh=True))
@@ -940,6 +1086,25 @@ def create_app(state, display, queue) -> FastAPI:
     @app.post("/api/settings")
     def settings(s: Settings):
         refetch = None   # sport whose source needs rebuilding, if any
+
+        # Refuse a bad value before changing anything, so a rejected request
+        # never leaves half of itself applied.
+        if s.mlb_date:
+            import datetime
+            try:
+                datetime.date.fromisoformat(s.mlb_date)
+            except ValueError:
+                raise HTTPException(400, "mlb_date must look like 2026-07-04")
+        if s.weather_units is not None and s.weather_units not in ("f", "c"):
+            raise HTTPException(400, "weather_units must be 'f' or 'c'")
+        if s.schedule_look is not None:
+            from ..render.schedule_bug import LOOKS
+            if s.schedule_look not in LOOKS:
+                raise HTTPException(400, f"unknown look: {s.schedule_look}")
+        if s.clock_style is not None:
+            from ..render import lifestyle_clock
+            if s.clock_style not in lifestyle_clock.STYLES:
+                raise HTTPException(400, f"unknown clock style: {s.clock_style}")
 
         if s.rotate_seconds is not None:
             state.rotate_seconds = max(2.0, min(120.0, s.rotate_seconds))
@@ -1017,7 +1182,7 @@ def create_app(state, display, queue) -> FastAPI:
             bad = _theme.apply_colors(state.lifestyle_colors, s.lifestyle_colors,
                                       strict=True)
             if bad:
-                raise HTTPException(400, f"bad colour: {bad[0]!r}")
+                raise HTTPException(400, f"bad color: {bad[0]!r}")
         if s.lifestyle_scale is not None:
             bad = _theme.apply_scale(state.lifestyle_scale, s.lifestyle_scale)
             if bad:

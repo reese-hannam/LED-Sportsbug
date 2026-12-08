@@ -103,7 +103,8 @@ const img = $('screen');
 // The emulator's frame socket lives beside the control server on the same
 // host, which is what makes this work from an iPad on the LAN rather than only
 // on the machine running it.
-const PANEL_PORT = new URLSearchParams(location.search).get('port') || '8888';
+// Digits only: it ends up in the page's HTML below.
+const PANEL_PORT = (/^\d{1,5}$/.exec(new URLSearchParams(location.search).get('port') || '') || ['8888'])[0];
 const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.hostname}:${PANEL_PORT}/websocket`;
 
 let sock = null, retry = null, lastFrame = 0, frames = 0, url = null;
