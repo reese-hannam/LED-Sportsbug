@@ -69,10 +69,11 @@ The control app has five tabs:
 
 ## Updates
 
-New features and fixes arrive as free updates. When one is ready, **Settings** shows **Update available**.
+The SportsBug doesn't update on its own. If you report a problem and are told a fix is ready:
 
-1. Tap **Install**.
-2. Leave the SportsBug plugged in. It takes a minute or two, and the panel restarts once.
+1. Open **Settings** and tap **Check now** under **Software update**.
+2. Tap **Install**.
+3. Leave the SportsBug plugged in. It takes a minute or two, and the panel restarts once.
 
 If an update ever has a problem, the SportsBug automatically goes back to the version it had before.
 

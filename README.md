@@ -303,8 +303,9 @@ using the hotspot.
 
 ### Software updates
 
-**Settings → Software update** checks this repository's branch on GitHub and
-installs a new version with one tap. A version that fails its checks, or
+**Settings → Software update → Check now** checks this repository's branch on
+GitHub (only when tapped; there's no background check) and installs a new
+version with one tap. A version that fails its checks, or
 crashes three times on start, is replaced by the previous one automatically.
 See [docs/BUILDING-A-UNIT.md](docs/BUILDING-A-UNIT.md#releasing-an-update)
 before pushing to `commercial`: every sold unit follows it.

@@ -2,7 +2,7 @@
 
 This is the builder's checklist for preparing a unit for a customer. The customer's own instructions are in [SETUP-GUIDE.md](SETUP-GUIDE.md): print it and put it in the box.
 
-Units for customers run the **`commercial`** branch. That branch is also their update channel: anything pushed to `commercial` on GitHub shows up as **Update available** on every customer's device. Treat pushing to it like shipping a release (see [Releasing an update](#releasing-an-update)).
+Units for customers run the **`commercial`** branch. That branch is also their update channel: when a customer taps **Settings → Check now**, their device installs whatever is on `commercial` on GitHub. Treat pushing to it like shipping a release (see [Releasing an update](#releasing-an-update)).
 
 ## 1. Flash the SD card
 
@@ -82,7 +82,7 @@ The script refuses to power off if any Wi-Fi network or password is still saved 
 
 ## Releasing an update
 
-Every customer device checks the `commercial` branch about twice a day and offers what it finds. A bad push reaches everyone, so:
+Devices never check on their own: a unit only looks at the `commercial` branch when its owner taps **Settings → Check now**. Updates are for sending a fix when someone reports a problem. Any device that checks gets whatever is on the branch, so a bad push can reach every owner who taps Check now:
 
 1. Do the work on `main` or a feature branch, not on `commercial`.
 2. Test it on **your own** unit for at least a day.
@@ -96,6 +96,7 @@ Every customer device checks the `commercial` branch about twice a day and offer
    ```
 
 5. On your own unit, tap **Settings → Check now → Install** and watch it come back.
+6. Ask the customer to open **Settings**, tap **Check now**, then **Install**.
 
 If an update breaks on a customer's device, it undoes itself:
 

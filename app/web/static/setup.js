@@ -235,7 +235,7 @@ const STEP = {
     <ul class="setup-list">
       <li><b>Add this page to your home screen</b> so it opens like an app. On iPhone, tap Share, then Add to Home Screen. On Android, tap the menu, then Add to Home screen.</li>
       <li>You can always reach it at <b>http://sportsbug.local</b> while you're on the same Wi-Fi.</li>
-      <li>Updates show up in <b>Settings</b> when they're available.</li>
+      <li>If you're ever told a fix is ready, open <b>Settings</b> and tap <b>Check now</b>.</li>
     </ul>
     ${nav(true, true, 'Finish')}`,
 };
@@ -377,7 +377,8 @@ function deviceSection() {
         ${u.can_install ? '<button class="btn primary small" data-act="update-install">Install</button>' : ''}</div>`;
   } else {
     const when = u.checked_at ? `Checked ${new Date(u.checked_at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}` : 'Not checked yet';
-    updRow = row(`${u.error ? 'Couldn’t check for updates' : 'Software is up to date'}<small>${esc(u.error || when)}</small>`,
+    const head = u.error ? 'Couldn’t check for updates' : u.checked_at ? 'Software is up to date' : 'Check for updates';
+    updRow = row(`${head}<small>${esc(u.error || (u.checked_at ? when : 'Only needed if you’ve been told a fix is ready'))}</small>`,
       `<button class="btn small" data-act="update-check" ${u.checking ? 'disabled' : ''}>${u.checking ? 'Checking…' : 'Check now'}</button>`);
   }
   const last = u.last_result;

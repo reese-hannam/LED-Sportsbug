@@ -786,10 +786,9 @@ def main():
         # works without a ":8080" nobody remembers, and so a phone joined to
         # the setup hotspot finds the setup page when it checks for internet.
         threading.Thread(target=serve, args=(state, display, queue, 80, stop), daemon=True).start()
-    # Updates: look now and then (never install on our own), and confirm a
+    # Updates are only looked for when someone taps "Check now" -- they're for
+    # sending a fix to one unit, not a release schedule. This only confirms a
     # freshly installed version once it has stayed up -- see app/updater.py.
-    threading.Thread(target=_supervise, args=("updates", updater.auto_check_loop, stop, stop),
-                     daemon=True).start()
     updater.confirm_later(stop)
 
     matrix = create_matrix(brightness=state.brightness)

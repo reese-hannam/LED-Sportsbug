@@ -50,8 +50,6 @@ STATE_FILE = os.path.join(ROOT, ".update-state.json")
 MAX_BOOTS = 3
 # How long a new version has to stay up before it counts as good.
 CONFIRM_AFTER_SECONDS = 120
-# Don't hit GitHub more than this often on its own; a tap on "Check" forces it.
-AUTO_CHECK_SECONDS = 12 * 3600
 MIN_CHECK_GAP_SECONDS = 30
 
 _lock = threading.Lock()
@@ -238,19 +236,6 @@ def _check() -> dict:
     return {"available": True, "error": None, "latest": latest,
             "behind": int(behind) if ok and behind.isdigit() else len(notes),
             "notes": notes}
-
-
-def auto_check_loop(stop_event) -> None:
-    """Look for updates now and then, so the control center can show a badge.
-    Never installs on its own: an update changes how the device behaves, and
-    the owner should choose when."""
-    stop_event.wait(300)  # let a cold boot settle and the network come up
-    while not stop_event.is_set():
-        try:
-            check(force=True)
-        except Exception as e:  # noqa: BLE001 -- a background check must never kill anything
-            print(f"update check failed: {type(e).__name__}: {e}", flush=True)
-        stop_event.wait(AUTO_CHECK_SECONDS)
 
 
 # --- installing -------------------------------------------------------------
