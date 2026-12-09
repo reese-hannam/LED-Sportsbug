@@ -1104,6 +1104,22 @@ def check_wall(quick=False):
     check("wall/old faces carry across", m["design"] == "retro" and m["hour24"]
           and m["show"]["weather"] and m["show"]["calendar"], m)
 
+    mine = fc.from_template("trio", "Mine")
+    built = ws.build(ws.default(), [], [mine, {**fc.from_template("hero"), "id": "clock"}])
+    check("wall/own faces follow the clock, built ids can't be faked",
+          [f["id"] for f in built] == ["clock", mine["id"]], [f["id"] for f in built])
+    from app.state import AppState
+    app_state = AppState()
+    app_state.apply({"wall_faces": [fc.from_template("agenda", "Today")]})
+    check("wall/faces from before designs are kept, switched off",
+          len(app_state.wall_custom) == 1 and not app_state.wall_custom[0]["active"]
+          and app_state.wall["show"]["calendar"], app_state.wall_custom)
+    check("wall/clock can't be overwritten as a face",
+          app_state.save_wall_face({**fc.from_template("hero"), "id": "clock"}) is None)
+    dial = ws.build(ws.clean({"design": "analog", "dial_time": True}), [])[0]
+    check("wall/analog digital time draws",
+          wr.compose(dial, st, now).img.getbbox() is not None)
+
     # Finals get their own screen; every sport's must stay on the panel.
     from app.render import final_bug
     from app.sources.base import FINAL

@@ -1118,6 +1118,7 @@ WIDGETS["design"] = {
         choice("design", "Design", _design_choices(), "classic"),
         toggle("hour24", "24-hour"),
         toggle("seconds", "Seconds"),
+        toggle("dial_time", "Time on the dial"),
     ],
 }
 KINDS = tuple(WIDGETS)

@@ -99,6 +99,9 @@ DEFAULTS = {
     # The wall's settings (app/wall/settings.py). None means "never set", so
     # AppState carries across whatever the older faces above were showing.
     "wall": None,
+    # Faces the owner built in the face editor. None means "never set", so the
+    # faces of a wall from before clock designs are kept here, switched off.
+    "wall_custom": None,
     "wall_rotate_seconds": 15.0,
 }
 

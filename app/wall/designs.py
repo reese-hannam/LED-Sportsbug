@@ -193,19 +193,37 @@ def _dial(p, box, now, o, ctx, main, accent):
 
 
 def analog(p, o, ctx):
-    """A clean dial, with the day and date beside it."""
+    """A clean dial, with the day and date beside it -- or, with digital
+    time on, the time in numbers beside it and the date underneath. (On the
+    dial itself the hands cover the numbers half the day.)"""
     now, main, accent = ctx.now, ctx.main, ctx.accent
     n = 60
     _dial(p, (4, 2, n, n), now, o, ctx, main, accent)
     col = (n + 10, 0, W - n - 14, H)
     cx = col[0] + col[2] // 2
-    p.text(now.strftime("%A") if p.fit_size(now.strftime("%A"), (0, 0, col[2], 10), weight="bold", hi=10) >= 10
-           else now.strftime("%a"), cx, 12, accent, 10, weight="bold", anchor="mt")
+    if o.get("dial_time"):
+        hh, mm = _hm(now, o)
+        t = f"{hh}:{mm}"
+        ref = tp.widest_digits("00:00")   # same size all day, one-digit hours too
+        size = p.fit_size(ref, (0, 0, col[2], 22), weight="regular", hi=24)
+        p.text(t, cx, 26, main, size, weight="regular", anchor="mm")
+        ampm = _ampm(now, o)
+        p.text(f"{ampm}" if ampm else now.strftime("%a").upper(), cx, 41, accent, 8,
+               weight="bold", anchor="mm")
+        p.text(now.strftime("%b %-d") if ampm else now.strftime("%b %-d").upper(), cx, 52,
+               accent, 9, weight="regular" if ampm else "bold", anchor="mm")
+        return
+    day_name = now.strftime("%A")
+    if p.fit_size(day_name, (0, 0, col[2], 10), weight="bold", hi=10) < 10:
+        day_name = now.strftime("%a")
+    p.text(day_name, cx, 12, accent, 10, weight="bold", anchor="mt")
     day = str(now.day)
     ds = p.fit_size(tp.widest_digits(day.rjust(2, "0")), (0, 0, col[2], 24), hi=26)
     p.text(day, cx, 34, main, ds, weight="light", anchor="mm")
-    p.text(now.strftime("%B") if p.fit_size(now.strftime("%B"), (0, 0, col[2], 10), hi=10) >= 10
-           else now.strftime("%b"), cx, 52, accent, 10, weight="regular", anchor="mb")
+    month = now.strftime("%B")
+    if p.fit_size(month, (0, 0, col[2], 10), hi=10) < 10:
+        month = now.strftime("%b")
+    p.text(month, cx, 52, accent, 10, weight="regular", anchor="mb")
 
 
 def weather(p, o, ctx):
