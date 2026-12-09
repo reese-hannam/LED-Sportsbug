@@ -280,9 +280,8 @@ function nowShowing(s) {
   if (s.lifestyle_mode) {
     const key = s.now_screen || '';
     const face = key.startsWith('wall:') && s.wall.faces.find(f => f.id === key.slice(5));
-    if (face) return {title: face.name, sub: 'Wall face'};
-    return s.wall.faces.some(f => f.active) ? {title: 'Switching to the wall', sub: ''}
-      : {title: 'No faces on', sub: 'Turn one on in Wall'};
+    if (face) return {title: face.name, sub: 'On the wall'};
+    return {title: 'Switching to the wall', sub: ''};
   }
   const g = s.games.concat(s.recap_games || []).find(x => x.id === s.now_showing);
   if (g) {
@@ -403,12 +402,12 @@ function renderNow(s) {
 
 function nowFaces(s) {
   const faces = s.wall.faces;
-  if (!faces.length) return `<h2>Faces</h2><div class="group"><div class="empty"><b>No faces yet</b>Make one in Wall.</div></div>`;
   const minute = Math.floor(Date.now() / 60000);
-  return `<h2>Show a face</h2><div class="strip">${faces.map(f => `
+  if (faces.length < 2) return '';
+  return `<h2>Show now</h2><div class="strip">${faces.map(f => `
     <button class="tile" data-act="show-face" data-id="${esc(f.id)}" aria-current="${s.now_screen === 'wall:' + f.id}">
       <div class="bezel small"><canvas data-src="/api/wall/faces/${encodeURIComponent(f.id)}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
-      <div class="nm">${esc(f.name)}${f.active ? '' : ' <span class="pill">Off</span>'}</div>
+      <div class="nm">${esc(f.name)}</div>
     </button>`).join('')}</div>`;
 }
 
@@ -476,52 +475,79 @@ function hashFace(f) {
 function renderWall(s) {
   const el = $('#tab-wall');
   const minute = Math.floor(Date.now() / 60000);
-  const w = s.wall;
-  const key = JSON.stringify([minute, w.faces, w.rotate_seconds, s.lifestyle_alerts, s.lifestyle_mode,
+  const w = s.wall, st = w.settings;
+  const design = w.designs.find(d => d.key === st.design) || w.designs[0];
+  const look = encodeURIComponent([st.color, st.hour24, st.seconds].join(','));
+  const extrasOn = w.extras.some(x => st.show[x.key]);
+  const key = JSON.stringify([minute, st, w.faces.map(f => f.id), w.rotate_seconds, s.lifestyle_alerts, s.lifestyle_mode,
     s.weather_location, s.weather_resolved_name, s.weather_units, s.weather && s.weather.temp,
     s.weather_failed, s.countdowns.map(c => [c.id, c.label, c.stale, Math.floor((c.remaining_seconds || 0) / 3600)])]);
+  const usesWeather = st.show.weather || st.design === 'weather';
+  const [teamSport, teamAbbrev] = (st.team || ':').split(':');
+  const extraRow = x => {
+    const on = st.show[x.key];
+    let more = '';
+    if (on && x.key === 'message') {
+      more = `<div class="row stack"><textarea class="field" maxlength="200" data-ch="wall-msg"
+        placeholder="What should it say?">${esc(st.message)}</textarea></div>`;
+    }
+    if (on && x.key === 'team') {
+      more = navRow('Team', teamAbbrev ? `${SPORT_SHORT[teamSport] || ''} ${esc(teamAbbrev)}` : 'Choose', 'data-act="wall-team"');
+    }
+    if (on && x.key === 'countdowns') {
+      more = s.countdowns.map(c => row(`${esc(c.label || 'Countdown')}<small>${esc(c.stale ? 'Passed' : untilText(c))}</small>`,
+          `<button class="iconbtn" data-act="cd-del" data-id="${esc(c.id)}" aria-label="Delete countdown">${ICON.trash}</button>`)).join('') +
+        `<button class="row" data-act="cd-new"><div class="label" style="color:var(--tint);font-weight:600">Add countdown</div>${ICON.plus}</button>`;
+    }
+    return row(`<span class="xlabel">${ICON[x.key === 'countdowns' ? 'countdown' : x.key] || ''}${esc(x.label)}</span>`,
+      sw(on, `data-ch="wall-show" data-key="${x.key}"`)) + more;
+  };
   paint(el, key, () => `
-    <div class="head"><h1>Wall</h1>
-      <button class="btn primary" data-act="new-face">${ICON.plus}New face</button></div>
+    <div class="head"><h1>Wall</h1></div>
     ${!s.lifestyle_mode ? `<div class="alertbar">The panel is showing sports.
        <span style="flex:1"></span><button class="btn small" data-act="mode" data-val="wall">Show the wall</button></div><div style="height:12px"></div>` : ''}
-    <div class="faces">${w.faces.map((f, i) => `
-      <div class="face ${f.active ? '' : 'off'}">
-        <button class="open" data-act="edit-face" data-id="${esc(f.id)}" aria-label="Edit ${esc(f.name)}">
-          <div class="bezel small"><canvas data-src="/api/wall/faces/${encodeURIComponent(f.id)}/preview.png?m=${minute}&v=${hashFace(f)}"></canvas></div>
-        </button>
-        <div class="bar">
-          <span class="nm">${esc(f.name)}</span>
-          <button class="iconbtn" data-act="show-face" data-id="${esc(f.id)}" aria-label="Show now">${ICON.play}</button>
-          <button class="iconbtn" data-act="face-menu" data-id="${esc(f.id)}" data-i="${i}" aria-label="More">${ICON.more}</button>
-          ${sw(f.active, `data-ch="face-active" data-id="${esc(f.id)}" aria-label="In rotation"`)}
-        </div>
-      </div>`).join('') || `<div class="group"><div class="empty"><b>No faces yet</b>Make one with New face.</div></div>`}</div>
-    <p class="foot">Faces that are switched on take turns on the wall.</p>
 
-    <h2>Rotation</h2>
+    <div class="wall-hero">
+      <div class="bezel"><canvas data-src="/api/wall/faces/clock/preview.png?m=${minute}&v=${hashFace(st)}" aria-label="${esc(design.label)} clock"></canvas></div>
+    </div>
+
+    <h2>Clock</h2>
+    <div class="designs">${w.designs.map(d => `
+      <button class="design" data-act="wall-design" data-key="${d.key}" aria-pressed="${d.key === st.design}">
+        <div class="bezel small"><canvas data-src="/api/wall/designs/${d.key}.png?m=${minute}&l=${look}"></canvas></div>
+        <span>${esc(d.label)}</span></button>`).join('')}</div>
+
+    <div class="group" style="margin-top:14px">
+      <div class="row stack"><div class="top"><span>Color</span></div>
+        <div class="swatches">${w.palette.map(c => `<button class="swatch" style="background:${c.hex}" data-act="wall-color" data-val="${c.hex}"
+          aria-pressed="${c.hex === st.color}" title="${c.name}" aria-label="${c.name}"></button>`).join('')}</div></div>
+      ${row('24-hour time', sw(st.hour24, 'data-ch="wall-set" data-key="hour24"'))}
+      ${design.seconds ? row('Seconds', sw(st.seconds, 'data-ch="wall-set" data-key="seconds"')) : ''}
+    </div>
+
+    <h2>Take turns with the clock</h2>
+    <div class="group">${w.extras.map(extraRow).join('')}</div>
+    ${extrasOn ? `<div class="group" style="margin-top:12px">
+      ${sliderRow('Time on each screen', w.rotate_seconds, FMT.secs, 5, 120, 5, 'data-set="wall_rotate_seconds"')}</div>` : ''}
+    <p class="foot">${extrasOn ? 'The clock and these screens take turns on the wall.' : 'Only the clock is on the wall. Turn any of these on to have them take turns with it.'}</p>
+
+    <h2>Game alerts</h2>
     <div class="group">
-      ${sliderRow('Time on each face', w.rotate_seconds, FMT.secs, 5, 120, 5, 'data-set="wall_rotate_seconds"')}
       ${row('Favorite team scores break in<small>A score takes over for a few seconds</small>',
             sw(s.lifestyle_alerts, 'data-ch="set" data-key="lifestyle_alerts"'))}
     </div>
 
-    <h2>Weather</h2>
+    ${usesWeather ? `<h2>Weather</h2>
     <div class="group">
       <div class="row"><div class="inline" style="flex:1">
         <input class="field" id="wx-loc" placeholder="City, e.g. Cleveland, OH" value="${esc(s.weather_location)}" autocomplete="off">
         <button class="btn" data-act="wx-save">Save</button></div></div>
       ${row('Units', seg([['f', '°F'], ['c', '°C']], s.weather_units, 'data-act="set" data-key="weather_units"'))}
     </div>
-    <p class="foot">${esc(weatherNote(s))}</p>
-
-    <h2>Countdowns</h2>
-    <div class="group">
-      ${s.countdowns.map(c => row(`${esc(c.label || 'Countdown')}<small>${esc(c.stale ? 'Passed' : untilText(c))}</small>`,
-        `<button class="iconbtn" data-act="cd-del" data-id="${esc(c.id)}" aria-label="Delete countdown">${ICON.trash}</button>`)).join('')}
-      <button class="row" data-act="cd-new"><div class="label" style="color:var(--tint);font-weight:600">Add countdown</div>${ICON.plus}</button>
-    </div>`);
+    <p class="foot">${esc(weatherNote(s))}</p>` : ''}`);
 }
+
+const wallSave = (patch, done) => act(PUT('/api/wall', patch), done);
 
 function weatherNote(s) {
   if (!s.weather_location) return 'Weather widgets need a place.';
@@ -583,424 +609,15 @@ function actionSheet(title, actions) {
   });
 }
 
-/* ---- new face --------------------------------------------------------- */
-function miniTemplate(t) {
-  return `<span class="mini">${t.slots.map(sl =>
-    `<i style="grid-column:${sl.x + 1}/span ${sl.w};grid-row:${sl.y + 1}/span ${sl.h}"></i>`).join('')}</span>`;
-}
-function newFace() {
-  const sh = sheet({title: 'New face', body: `
-    <p class="foot" style="margin:0 4px 12px">Pick a layout to start from. You can change everything after.</p>
-    <div class="templates">${S.wall.templates.map(t =>
-      `<button class="tpl" data-t="${t.key}">${miniTemplate(t)}${esc(t.label)}</button>`).join('')}</div>`});
-  sh.body.addEventListener('click', async e => {
-    const b = e.target.closest('[data-t]');
-    if (!b) return;
-    try {
-      const r = await POST('/api/wall/faces', {template: b.dataset.t});
-      sh.close();
-      await refresh();
-      editFace(r.face, true);
-    } catch (err) { /* toasted */ }
-  });
-}
-
-/* =====================================================================
-   FACE EDITOR
-   ===================================================================== */
-const ED = {face: null, sel: 0, pane: 'widget', onPanel: true, timer: null, keepAlive: null, dirty: false,
-            cancelled: false};
-const SPEC = kind => S.wall.widgets.find(w => w.key === kind);
-const COLS = 8, ROWS = 4;
-
-function editFace(face, isNew) {
-  ED.face = clone(face);
-  ED.sel = 0;
-  ED.pane = 'widget';
-  ED.dirty = false;
-  ED.isNew = !!isNew;
-  ED.cancelled = false;
-  // Done keeps the changes, Cancel throws them away -- and closing the sheet
-  // any other way counts as Done, so nothing you built is ever lost by a
-  // stray tap outside it.
-  const sh = sheet({
-    title: isNew ? 'New face' : 'Edit face', full: true,
-    left: '<button class="btn quiet small" data-ed="cancel">Cancel</button>',
-    right: '<button class="btn primary small" data-ed="done">Done</button>',
-    body: body => {
-      body.innerHTML = `<div class="editor">
-        <div class="stage">
-          <div class="bezel" id="ed-bezel"><canvas id="ed-cv" width="512" height="256"></canvas>
-            <div class="overlay" id="ed-ov"></div></div>
-          <div class="stage-actions">
-            <div class="btns" id="ed-tools"></div>
-            <label class="onpanel">On the panel ${sw(ED.onPanel, 'id="ed-onpanel"')}</label>
-          </div>
-        </div>
-        <div id="ed-controls"></div></div>`;
-    },
-    onClose: async () => {
-      clearTimeout(ED.timer); clearInterval(ED.keepAlive);
-      POST('/api/wall/preview/stop').catch(() => {});
-      const face = ED.face;
-      ED.face = null;
-      try {
-        if (ED.cancelled) {
-          if (ED.isNew) await DEL('/api/wall/faces/' + face.id);
-        } else if (ED.dirty) {
-          await PUT('/api/wall/faces/' + face.id, face);
-          toast('Saved');
-        }
-      } catch (e) { /* toasted */ }
-      refresh();
-    },
-  });
-  ED.sheet = sh;
-  wireEditor(sh.el);
-  edRender();
-  edPreview();
-  ED.keepAlive = setInterval(edPreview, 8000);
-}
-
-function edRender() {
-  if (!ED.face) return;
-  edOverlay();
-  edTools();
-  edControls();
-}
-
-function edOverlay() {
-  const ov = $('#ed-ov');
-  const custom = !ED.face.template;
-  ov.classList.toggle('edit', custom);
-  ov.innerHTML = ED.face.widgets.map((w, i) =>
-    `<div class="w ${i === ED.sel ? 'sel' : ''}" data-w="${i}" title="${esc(SPEC(w.kind).label)}"
-       style="grid-column:${w.x + 1}/span ${w.w};grid-row:${w.y + 1}/span ${w.h}">
-       <span class="handle" data-h="${i}"></span></div>`).join('');
-}
-
-function edTools() {
-  const custom = !ED.face.template;
-  $('#ed-tools').innerHTML = `
-    <button class="btn small" data-ed="add">${ICON.plus}Add widget</button>
-    ${ED.face.widgets.length > 1 ? `<button class="btn small danger" data-ed="remove" aria-label="Remove widget">${ICON.trash}</button>` : ''}`;
-}
-
-function edControls() {
-  const box = $('#ed-controls');
-  const f = ED.face;
-  const tabs = seg([['widget', 'Widget'], ['layout', 'Layout'], ['colour', 'Colors']], ED.pane, 'data-ed="pane"', true);
-  let pane = '';
-  if (ED.pane === 'widget') pane = edWidgetPane();
-  if (ED.pane === 'layout') pane = edLayoutPane();
-  if (ED.pane === 'colour') pane = edColourPane();
-  box.innerHTML = `
-    <div class="group" style="margin-bottom:14px"><div class="row">
-      <input class="field" id="ed-name" value="${esc(f.name)}" maxlength="28" aria-label="Face name" placeholder="Name"></div></div>
-    <div class="tabs-mini">${tabs}</div>${pane}
-    ${ED.isNew ? '' : `<div style="margin-top:22px"><button class="btn danger" data-ed="delete">${ICON.trash}Delete face</button></div>`}`;
-  hydrate(box);
-}
-
-function visible(opt, opts) {
-  if (!opt.when) return true;
-  return Object.entries(opt.when).every(([k, v]) => Array.isArray(v) ? v.includes(opts[k]) : opts[k] === v);
-}
-
-function fits(kind, w) {
-  const spec = SPEC(kind);
-  return w.w >= spec.min[0] && w.h >= spec.min[1];
-}
-
-function edWidgetPane() {
-  const w = ED.face.widgets[ED.sel];
-  if (!w) return '<div class="group"><div class="empty">Tap a widget on the preview.</div></div>';
-  const kinds = S.wall.widgets.map(k => {
-    const ok = fits(k.key, w);
-    return `<button class="kind" data-ed="kind" data-kind="${k.key}" aria-pressed="${k.key === w.kind}" ${ok ? '' : 'disabled title="Needs a bigger space"'}>
-      ${ICON[k.key] || ''}${esc(k.label)}</button>`;
-  }).join('');
-  const spec = SPEC(w.kind);
-  const opts = w.opts;
-  const rows = spec.options.filter(o => visible(o, opts)).map(o => optionRow(o, opts[o.key])).join('');
-  return `<div class="kinds">${kinds}</div><h2>${esc(spec.label)}</h2><div class="group opt-group">${rows}</div>`;
-}
-
-function optionRow(o, value) {
-  const a = `data-opt="${o.key}"`;
-  if (o.type === 'bool') return row(esc(o.label), sw(value, a + ' data-ch="opt"'));
-  if (o.type === 'choice') {
-    const choices = o.choices.map(c => [c.key, c.label]);
-    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span></div>
-      ${seg(choices, value, a + ' data-ed="opt"', choices.length <= 4)}</div>`;
-  }
-  if (o.type === 'color') {
-    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span></div>
-      ${swatches(value, a + ' data-ed="opt"', 'Face color')}</div>`;
-  }
-  if (o.type === 'text') {
-    return `<div class="row stack"><textarea class="field" maxlength="200" ${a} data-ch="opt-text"
-      placeholder="What should it say?">${esc(value)}</textarea></div>`;
-  }
-  if (o.type === 'countdown') {
-    const opts = S.countdowns.map(c => `<option value="${esc(c.id)}" ${c.id === value ? 'selected' : ''}>${esc(c.label || 'Countdown')}</option>`).join('');
-    return `<div class="row stack"><div class="top"><span>${esc(o.label)}</span>
-        <button class="btn small quiet" data-ed="cd-new">${ICON.plus}New</button></div>
-      ${S.countdowns.length ? `<select class="field" ${a} data-ch="opt-select"><option value="">Choose…</option>${opts}</select>`
-        : '<span class="muted">No countdowns yet.</span>'}</div>`;
-  }
-  if (o.type === 'team') {
-    const [sport, abbrev] = (value || ':').split(':');
-    return navRow(esc(o.label), abbrev ? `${SPORT_SHORT[sport] || ''} ${esc(abbrev)}` : 'Choose', `data-ed="team"`);
-  }
-  return '';
-}
-
-function swatches(value, attrs, autoLabel) {
-  const pal = S.wall.palette;
-  const known = !value || pal.some(p => p.hex === value);
-  return `<div class="swatches">
-    ${autoLabel ? `<button class="swatch auto" data-val="" aria-pressed="${!value}" title="${esc(autoLabel)}" aria-label="${esc(autoLabel)}" ${attrs}></button>` : ''}
-    ${pal.map(p => `<button class="swatch" style="background:${p.hex}" data-val="${p.hex}" aria-pressed="${p.hex === value}" title="${p.name}" aria-label="${p.name}" ${attrs}></button>`).join('')}
-    <span class="swatch custom" aria-pressed="${!known}" title="Any color" aria-label="Any color"><input type="color" value="${value || '#FFFFFF'}" ${attrs.replace('data-ed=', 'data-color=')}></span>
-  </div>`;
-}
-
-function edLayoutPane() {
-  const f = ED.face;
-  const tpls = S.wall.templates.map(t => `<button class="tpl" data-ed="tpl" data-t="${t.key}" aria-pressed="${f.template === t.key}">${miniTemplate(t)}${esc(t.label)}</button>`).join('');
-  const custom = `<button class="tpl" data-ed="custom" aria-pressed="${!f.template}">
-     <span class="mini" style="background-image:linear-gradient(#3A3F47 1px,transparent 1px),linear-gradient(90deg,#3A3F47 1px,transparent 1px);background-size:12.5% 25%"></span>Free layout</button>`;
-  const secs = [['', 'Default'], ['10', '10s'], ['20', '20s'], ['30', '30s'], ['60', '1 min']];
-  return `<div class="templates">${tpls}${custom}</div>
-    <p class="foot">${f.template ? 'Templates keep everything lined up. Pick Free layout to move and resize widgets.'
-      : 'Drag a widget to move it. Drag its corner to resize.'}</p>
-    <h2>Time on screen</h2>
-    <div class="group"><div class="row">${seg(secs, f.seconds || '', 'data-ed="secs"', true)}</div></div>`;
-}
-
-function edColourPane() {
-  const f = ED.face;
-  return `<h2>Main color</h2><div class="group"><div class="row">${swatches(f.color, 'data-ed="fcolor" data-k="color"')}</div></div>
-    <h2>Second color</h2><div class="group"><div class="row">${swatches(f.accent, 'data-ed="fcolor" data-k="accent"', 'Automatic')}</div></div>
-    <p class="foot">Used for labels, AM/PM and dates. Automatic picks a quieter version of the main color.</p>
-    <h2>Highlight</h2><div class="group"><div class="row">${swatches(f.highlight, 'data-ed="fcolor" data-k="highlight"')}</div></div>
-    <p class="foot">The seconds hand and live game status.</p>`;
-}
-
-/* preview: debounce while editing; re-send every few seconds so the panel
-   keeps showing it (the server lets a preview lapse after 20s). */
-function edChanged() {
-  ED.dirty = true;
-  clearTimeout(ED.timer);
-  ED.timer = setTimeout(edPreview, 140);
-}
-async function edPreview() {
-  if (!ED.face) return;
-  try {
-    const r = await fetch('/api/wall/preview', {
-      method: 'POST', headers: {'Content-Type': 'application/json', 'X-SportsBug': '1'},
-      body: JSON.stringify({face: ED.face, panel: ED.onPanel}),
-    });
-    if (!r.ok) return;
-    const url = URL.createObjectURL(await r.blob());
-    drawLED($('#ed-cv'), await imageData(url));
-    URL.revokeObjectURL(url);
-  } catch (e) { /* offline */ }
-}
-
-function applyTemplate(face, key) {
-  const t = S.wall.templates.find(x => x.key === key);
-  const old = face.widgets;
-  face.widgets = t.slots.map((sl, i) => {
-    const src = old[i];
-    let kind = src ? src.kind : sl.kind;
-    let opts = src ? clone(src.opts) : {};
-    const box = {w: sl.w, h: sl.h};
-    if (!fits(kind, box)) { kind = sl.kind; opts = {}; }
-    return {id: src ? src.id : undefined, kind, x: sl.x, y: sl.y, w: sl.w, h: sl.h, opts: {...defaultsFor(kind), ...opts}};
-  });
-  face.template = key;
-  ED.sel = Math.min(ED.sel, face.widgets.length - 1);
-}
-
-function defaultsFor(kind) {
-  return Object.fromEntries(SPEC(kind).options.map(o => [o.key, o.default]));
-}
-
-const overlaps = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-function free(cand, skip) {
-  return cand.x >= 0 && cand.y >= 0 && cand.x + cand.w <= COLS && cand.y + cand.h <= ROWS &&
-    ED.face.widgets.every((w, i) => i === skip || !overlaps(cand, w));
-}
-
-function addWidget(kind) {
-  const spec = SPEC(kind);
-  const sizes = [];
-  for (let w = spec.size[0]; w >= spec.min[0]; w--) for (let h = spec.size[1]; h >= spec.min[1]; h--) sizes.push([w, h]);
-  sizes.sort((a, b) => b[0] * b[1] - a[0] * a[1]);
-  for (const [w, h] of sizes) for (let y = 0; y + h <= ROWS; y++) for (let x = 0; x + w <= COLS; x++) {
-    if (free({x, y, w, h}, -1)) {
-      ED.face.template = null;
-      ED.face.widgets.push({kind, x, y, w, h, opts: defaultsFor(kind)});
-      ED.sel = ED.face.widgets.length - 1;
-      ED.pane = 'widget';
-      edRender(); edChanged();
-      return true;
-    }
-  }
-  toast('No room left. Make a widget smaller first.');
-  return false;
-}
-
-function wireEditor(root) {
-  const ov = $('#ed-ov', root);
-
-  root.addEventListener('click', async e => {
-    const t = e.target.closest('[data-ed]');
-    if (!t || t.disabled) return;
-    const f = ED.face;
-    const w = f.widgets[ED.sel];
-    switch (t.dataset.ed) {
-      case 'pane': ED.pane = t.dataset.val; edControls(); break;
-      case 'kind':
-        if (w && w.kind !== t.dataset.kind) {
-          w.kind = t.dataset.kind; w.opts = defaultsFor(w.kind);
-          edRender(); edChanged();
-        }
-        break;
-      case 'opt': {
-        const key = t.dataset.opt;
-        let val = t.dataset.val;
-        const spec = SPEC(w.kind).options.find(o => o.key === key);
-        if (spec.type === 'color') val = val || null;
-        w.opts[key] = val;
-        edControls(); edChanged();
-        break;
-      }
-      case 'tpl': applyTemplate(f, t.dataset.t); edRender(); edChanged(); break;
-      case 'custom': f.template = null; edRender(); edChanged(); break;
-      case 'secs': f.seconds = t.dataset.val ? +t.dataset.val : null; edControls(); edChanged(); break;
-      case 'fcolor': f[t.dataset.k] = t.dataset.val || null; edControls(); edChanged(); break;
-      case 'add': pickKind(); break;
-      case 'remove':
-        if (f.widgets.length > 1) {
-          f.widgets.splice(ED.sel, 1); f.template = null; ED.sel = 0;
-          edRender(); edChanged();
-        }
-        break;
-      case 'team': pickTeam(w); break;
-      case 'cd-new': newCountdown(id => { w.opts.countdown_id = id; edControls(); edChanged(); }); break;
-      case 'done': ED.sheet.close(); break;
-      case 'cancel': ED.cancelled = true; ED.sheet.close(); break;
-      case 'delete':
-        if (t.dataset.sure) {
-          ED.cancelled = true; ED.isNew = false;
-          await act(DEL('/api/wall/faces/' + f.id), 'Face deleted');
-          ED.sheet.close();
-        } else {
-          t.dataset.sure = '1'; t.textContent = 'Tap again to delete';
-          setTimeout(() => { if (t.isConnected) { delete t.dataset.sure; t.innerHTML = ICON.trash + 'Delete face'; } }, 3500);
-        }
-        break;
-    }
-  });
-
-  root.addEventListener('change', e => {
-    const t = e.target;
-    const w = ED.face && ED.face.widgets[ED.sel];
-    if (t.id === 'ed-onpanel') { ED.onPanel = t.checked; if (!t.checked) POST('/api/wall/preview/stop').catch(() => {}); else edPreview(); }
-    else if (t.dataset.ch === 'opt') { w.opts[t.dataset.opt] = t.checked; edControls(); edChanged(); }
-    else if (t.dataset.ch === 'opt-select') { w.opts[t.dataset.opt] = t.value || null; edChanged(); }
-    else if (t.dataset.color === 'opt') { w.opts[t.dataset.opt] = t.value.toUpperCase(); edControls(); edChanged(); }
-    else if (t.dataset.color === 'fcolor') { ED.face[t.dataset.k] = t.value.toUpperCase(); edControls(); edChanged(); }
-  });
-  root.addEventListener('input', e => {
-    const t = e.target;
-    if (t.id === 'ed-name') { ED.face.name = t.value; ED.dirty = true; }
-    if (t.dataset.ch === 'opt-text') { ED.face.widgets[ED.sel].opts[t.dataset.opt] = t.value; edChanged(); }
-  });
-
-  // Selecting, moving and resizing on the preview itself.
-  let drag = null;
-  const cellAt = ev => {
-    const r = ov.getBoundingClientRect();
-    return {x: Math.floor((ev.clientX - r.left) / r.width * COLS), y: Math.floor((ev.clientY - r.top) / r.height * ROWS)};
-  };
-  ov.addEventListener('pointerdown', ev => {
-    const handle = ev.target.closest('[data-h]');
-    const box = ev.target.closest('[data-w]');
-    if (!box) return;
-    const i = +box.dataset.w;
-    if (i !== ED.sel) {
-      ED.sel = i; ED.pane = 'widget';
-      edOverlay(); edControls();
-      if (!ED.face.template) {
-        // Re-grab the freshly drawn element so a drag can start right away.
-        drag = {i, mode: 'move', start: cellAt(ev), orig: {...ED.face.widgets[i]}};
-        dragging = true;
-      }
-      return;
-    }
-    if (ED.face.template) return;
-    ev.preventDefault();
-    ov.setPointerCapture(ev.pointerId);
-    drag = {i, mode: handle ? 'resize' : 'move', start: cellAt(ev), orig: {...ED.face.widgets[i]}};
-    dragging = true;
-  });
-  ov.addEventListener('pointermove', ev => {
-    if (!drag) return;
-    const c = cellAt(ev), o = drag.orig;
-    const spec = SPEC(o.kind);
-    let cand;
-    if (drag.mode === 'move') {
-      cand = {x: Math.max(0, Math.min(COLS - o.w, o.x + c.x - drag.start.x)),
-              y: Math.max(0, Math.min(ROWS - o.h, o.y + c.y - drag.start.y)), w: o.w, h: o.h};
-    } else {
-      cand = {x: o.x, y: o.y, w: Math.max(spec.min[0], Math.min(COLS - o.x, c.x - o.x + 1)),
-              h: Math.max(spec.min[1], Math.min(ROWS - o.y, c.y - o.y + 1))};
-    }
-    drag.cand = cand;
-    drag.ok = free(cand, drag.i);
-    let g = $('.ghost', ov);
-    if (!g) { g = document.createElement('div'); g.className = 'ghost'; ov.append(g); }
-    g.classList.toggle('bad', !drag.ok);
-    g.style.gridColumn = `${cand.x + 1}/span ${cand.w}`;
-    g.style.gridRow = `${cand.y + 1}/span ${cand.h}`;
-  });
-  const end = () => {
-    if (!drag) return;
-    if (drag.cand && drag.ok) {
-      Object.assign(ED.face.widgets[drag.i], drag.cand);
-      edChanged();
-    }
-    drag = null;
-    dragging = false;
-    edOverlay();
-  };
-  ov.addEventListener('pointerup', end);
-  ov.addEventListener('pointercancel', end);
-}
-
-function pickKind() {
-  const sh = sheet({title: 'Add a widget', body: `<div class="kinds">${S.wall.widgets.map(k =>
-    `<button class="kind" data-k="${k.key}">${ICON[k.key] || ''}${esc(k.label)}</button>`).join('')}</div>`});
-  sh.body.addEventListener('click', e => {
-    const b = e.target.closest('[data-k]');
-    if (!b) return;
-    if (addWidget(b.dataset.k)) sh.close();
-  });
-}
-
 let teamCache = {};
 async function teamsFor(sport) {
   if (!teamCache[sport]) teamCache[sport] = (await GET('/api/wall/teams?sport=' + sport)).teams;
   return teamCache[sport];
 }
 
-function pickTeam(w) {
-  let [sport] = (w.opts.team || 'nfl:').split(':');
-  if (!SPORT[sport]) sport = 'nfl';
+function pickTeam(current, done) {
+  let [sport] = (current || '').split(':');
+  if (!SPORT[sport]) sport = Object.keys(S.all_favorites || {}).find(k => (S.all_favorites[k] || []).length) || 'nfl';
   const sh = sheet({title: 'Choose a team', body: '<div id="tp-seg"></div><div id="tp-list" style="margin-top:14px"></div>'});
   const draw = async () => {
     $('#tp-seg', sh.body).innerHTML = seg(Object.entries(SPORT_SHORT), sport, 'data-sp', true);
@@ -1008,19 +625,21 @@ function pickTeam(w) {
     list.innerHTML = '<div class="empty">Loading teams…</div>';
     let teams;
     try { teams = await teamsFor(sport); } catch (e) { list.innerHTML = '<div class="empty">Couldn’t load the teams. Try again.</div>'; return; }
+    const favs = (S.all_favorites || {})[sport] || [];
     const groups = {};
+    if (favs.length) groups['Your teams'] = teams.filter(t => favs.includes(t.abbrev));
     teams.forEach(t => (groups[t.group || ''] = groups[t.group || ''] || []).push(t));
     list.innerHTML = Object.entries(groups).map(([g, ts]) => `${g ? `<div class="pos">${esc(g)}</div>` : ''}
       <div class="chips" style="padding:8px 2px">${ts.map(t =>
-        `<button class="chip" data-team="${esc(t.abbrev)}" aria-pressed="${w.opts.team === sport + ':' + t.abbrev}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`).join('');
+        `<button class="chip" data-team="${esc(t.abbrev)}" aria-pressed="${current === sport + ':' + t.abbrev}" title="${esc(t.name)}">${esc(t.abbrev)}</button>`).join('')}</div>`).join('');
   };
   sh.body.addEventListener('click', e => {
     const s2 = e.target.closest('[data-sp]');
     if (s2) { sport = s2.dataset.val; draw(); return; }
     const b = e.target.closest('[data-team]');
     if (!b) return;
-    w.opts.team = `${sport}:${b.dataset.team}`;
-    sh.close(); edControls(); edChanged();
+    sh.close();
+    done(`${sport}:${b.dataset.team}`);
   });
   draw();
 }
@@ -1044,27 +663,6 @@ function newCountdown(done) {
     } catch (err) { /* toasted */ }
   });
   setTimeout(() => { const f = $('#cd-label', sh.el); if (f) f.focus(); }, 280);
-}
-
-function faceMenu(id, i) {
-  const f = S.wall.faces.find(x => x.id === id);
-  if (!f) return;
-  const faces = S.wall.faces.map(x => x.id);
-  const move = d => {
-    const j = i + d;
-    if (j < 0 || j >= faces.length) return;
-    [faces[i], faces[j]] = [faces[j], faces[i]];
-    act(POST('/api/wall/order', {ids: faces}));
-  };
-  const acts = [
-    {label: 'Edit', run: () => editFace(f)},
-    {label: 'Show now', run: () => act(POST(`/api/wall/faces/${id}/show`), 'On the panel')},
-    {label: 'Duplicate', run: () => act(POST('/api/wall/faces', {...clone(f), name: f.name + ' copy'}), 'Duplicated')},
-  ];
-  if (i > 0) acts.push({label: 'Move earlier', run: () => move(-1)});
-  if (i < faces.length - 1) acts.push({label: 'Move later', run: () => move(1)});
-  acts.push({label: 'Delete', danger: true, run: () => act(DEL('/api/wall/faces/' + id), 'Face deleted')});
-  actionSheet(f.name, acts);
 }
 
 /* =====================================================================
@@ -1612,10 +1210,14 @@ const ACTIONS = {
     next.has(t.dataset.cat) ? next.delete(t.dataset.cat) : next.add(t.dataset.cat);
     act(POST('/api/cfb/filters', {filters: [...next]}));
   },
-  'new-face': () => newFace(),
-  'edit-face': t => { const f = S.wall.faces.find(x => x.id === t.dataset.id); if (f) editFace(f); },
   'show-face': t => act(POST(`/api/wall/faces/${encodeURIComponent(t.dataset.id)}/show`), 'On the panel'),
-  'face-menu': t => faceMenu(t.dataset.id, +t.dataset.i),
+  'wall-design': async t => {
+    await wallSave({design: t.dataset.key});
+    // On the wall already? Put the clock up so the change is seen there too.
+    if (S.lifestyle_mode) POST('/api/wall/faces/clock/show').catch(() => {});
+  },
+  'wall-color': t => wallSave({color: t.dataset.val}),
+  'wall-team': () => pickTeam(S.wall.settings.team, team => wallSave({team})),
   'wx-save': async () => {
     const loc = $('#wx-loc').value.trim();
     if (!loc) return;
@@ -1688,7 +1290,17 @@ document.addEventListener('change', e => {
   if (ch === 'set') save({[t.dataset.key]: t.checked});
   if (ch === 'sport') act(POST('/api/sports/' + t.dataset.sport));
   if (ch === 'schedule') act(POST('/api/schedule_mode/' + (t.checked ? '1' : '0')));
-  if (ch === 'face-active') act(POST(`/api/wall/faces/${t.dataset.id}/active?active=${t.checked}`));
+  if (ch === 'wall-set') wallSave({[t.dataset.key]: t.checked});
+  if (ch === 'wall-show') {
+    const show = {[t.dataset.key]: t.checked};
+    // A team screen with no team, or a message with no words, shows nothing --
+    // ask for the missing piece straight away.
+    if (t.checked && t.dataset.key === 'team' && !S.wall.settings.team) {
+      pickTeam('', team => wallSave({show, team}));
+      wallSave({show});
+    } else wallSave({show});
+  }
+  if (ch === 'wall-msg') wallSave({message: t.value}, 'Message saved');
   if (ch === 'replay') act(POST('/api/replay/' + encodeURIComponent(t.value)));
   if (ch === 'plctx') act(POST('/api/bets/parlay-context', {enabled: t.checked}));
   if (ch === 'starting') act(POST(`/api/fantasy/players/${t.dataset.id}/starting`));

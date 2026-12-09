@@ -117,17 +117,6 @@ class WeatherLocation(BaseModel):
     location: str = Field(max_length=100)
 
 
-class WallOrder(BaseModel):
-    ids: list[Annotated[str, Field(max_length=_ID)]] = Field(default=[], max_length=_MANY)
-
-
-class WallPreview(BaseModel):
-    face: dict
-    # Also put it on the panel for a little while, so it can be judged on
-    # the wall rather than on a phone screen.
-    panel: bool = False
-
-
 class WifiCredentials(BaseModel):
     # 32 bytes is the most an SSID can be; 63 characters (or 64 hex digits)
     # the most a WPA password can be.
@@ -944,73 +933,27 @@ def create_app(state, display, queue) -> FastAPI:
 
     # -- the wall (v2) ---------------------------------------------------
 
-    def _face_body(face: dict) -> dict:
-        """A face from the page, with a template that's at least a name --
-        faces.clean_face looks it up in a dict, and a list there would 500."""
-        if not isinstance(face.get("template"), (str, type(None))):
-            face = {**face, "template": None}
-        return face
-
     def _png(data: bytes) -> Response:
         return Response(data, media_type="image/png",
                         headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/wall/faces")
-    def wall_create(face: dict):
-        """Create a face. Send `template` alone to start from one."""
-        from ..wall import faces as fc
-        face = _face_body(face)
-        if len(state.wall_faces) >= MAX_FACES:
-            raise HTTPException(409, f"That's the most faces the SportsBug can keep ({MAX_FACES}). "
-                                     "Delete one first.")
-        tpl = face.get("template")
-        if isinstance(tpl, str) and tpl in fc.TEMPLATES and not face.get("widgets"):
-            face = {**fc.from_template(face["template"], face.get("name")),
-                    **{k: v for k, v in face.items() if k in ("color", "accent")}}
-        face.pop("id", None)
-        saved = state.save_wall_face(face)
-        if saved is None:
-            raise HTTPException(400, "that isn't a face")
-        return {"ok": True, "face": saved}
+    @app.put("/api/wall")
+    def wall_settings_put(patch: dict):
+        """Change the wall's settings -- any subset of them."""
+        return {"ok": True, "wall": state.set_wall(patch)}
 
-    @app.put("/api/wall/faces/{face_id}")
-    def wall_update(face_id: str, face: dict):
-        if state.wall_face(face_id) is None:
-            raise HTTPException(404, "no such face")
-        saved = state.save_wall_face({**_face_body(face), "id": face_id})
-        if saved is None:
-            raise HTTPException(400, "that isn't a face")
-        return {"ok": True, "face": saved}
-
-    @app.post("/api/wall/faces/{face_id}/template/{key}")
-    def wall_retemplate(face_id: str, key: str):
-        """Lay an existing face out as another template, keeping its widgets."""
-        from ..wall import faces as fc
-        face = state.wall_face(face_id)
-        if face is None:
-            raise HTTPException(404, "no such face")
-        if key not in fc.TEMPLATES:
-            raise HTTPException(400, f"unknown template: {key}")
-        return {"ok": True, "face": state.save_wall_face(fc.apply_template(face, key))}
-
-    @app.delete("/api/wall/faces/{face_id}")
-    def wall_delete(face_id: str):
-        if not state.delete_wall_face(face_id):
-            raise HTTPException(404, "that face was already deleted")
-        return {"ok": True}
-
-    @app.post("/api/wall/faces/{face_id}/active")
-    def wall_active(face_id: str, active: bool = True):
-        face = state.wall_face(face_id)
-        if face is None:
-            raise HTTPException(404, "no such face")
-        state.save_wall_face({**face, "active": active})
-        return {"ok": True, "active": active}
-
-    @app.post("/api/wall/order")
-    def wall_order(o: WallOrder):
-        state.order_wall_faces(o.ids)
-        return {"ok": True}
+    @app.get("/api/wall/designs/{key}.png")
+    def wall_design_png(key: str):
+        """A clock design drawn with the current colour and format, for the
+        gallery. Cached by the renderer like any face."""
+        from ..wall import designs
+        from ..wall import render as wall_render
+        from ..wall import settings as ws
+        if key not in designs.DESIGNS:
+            raise HTTPException(404, "no such design")
+        s = ws.clean({"design": key}, state.wall)
+        face = ws.build({**s, "show": {k: False for k in ws.EXTRAS}}, [])[0]
+        return _png(wall_render.png({**face, "id": "design-" + key}, state))
 
     @app.post("/api/wall/faces/{face_id}/show")
     def wall_show(face_id: str):
@@ -1018,8 +961,6 @@ def create_app(state, display, queue) -> FastAPI:
         face = state.wall_face(face_id)
         if face is None:
             raise HTTPException(404, "no such face")
-        if not face.get("active"):
-            state.save_wall_face({**face, "active": True})
         if not state.lifestyle_mode:
             state.lifestyle_mode = True
             queue.clear()
@@ -1034,20 +975,6 @@ def create_app(state, display, queue) -> FastAPI:
         if face is None:
             raise HTTPException(404, "no such face")
         return _png(wall_render.png(face, state))
-
-    @app.post("/api/wall/preview")
-    def wall_preview(p: WallPreview):
-        """Render a face that hasn't been saved -- the editor's live view."""
-        from ..wall import render as wall_render
-        face = wall_render.clean(_face_body(p.face), state)
-        if p.panel:
-            display["wall_preview"] = (face, time.time() + 20)
-        return _png(wall_render.png(face, state, fresh=True))
-
-    @app.post("/api/wall/preview/stop")
-    def wall_preview_stop():
-        display["wall_preview"] = None
-        return {"ok": True}
 
     @app.get("/api/wall/now.png")
     def wall_now_png(request: Request):
