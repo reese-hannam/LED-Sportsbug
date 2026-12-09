@@ -5,7 +5,7 @@
 
    The wizard covers the app until the owner finishes it once. It's built to
    survive the phone changing networks halfway through: the Wi-Fi step is
-   usually done on the panel's own SPORTSBUG hotspot, and joining the home
+   usually done on the panel's own SportsBug Setup hotspot, and joining the home
    network kicks the phone off it. When the owner comes back on the home
    network, the wizard simply carries on from the step after Wi-Fi, because
    which steps are needed is worked out from the panel's state each time --
@@ -148,13 +148,13 @@ const STEP = {
     if (SETUP.joining) {
       return `<div class="setup-hero">${ICON_SETUP.wifi}</div>
         <h1>Joining ${esc(SETUP.joining)}…</h1>
-        <p>Your phone will now drop off the SPORTSBUG network. That's expected.</p>
+        <p>Your phone will now drop off the SportsBug Setup network. That's expected.</p>
         <ol class="setup-list">
           <li>Open your phone's Wi-Fi settings and join <b>${esc(SETUP.joining)}</b> again.</li>
           <li>Come back to this page at <b>http://sportsbug.local</b> to finish setup.</li>
           <li>If that address doesn't open, use the address shown on the panel.</li>
         </ol>
-        <p class="setup-note">If the panel says NOT JOINED, rejoin SPORTSBUG (password <b>scoreboard</b>) and try again.</p>
+        <p class="setup-note">If the panel says NOT JOINED, rejoin <b>SportsBug Setup</b> (no password) and try again.</p>
         <div class="setup-nav"><button class="btn quiet" data-su="rejoin">Try again</button><span></span></div>`;
     }
     if (SETUP.picked) {

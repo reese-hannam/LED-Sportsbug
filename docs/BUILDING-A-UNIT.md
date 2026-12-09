@@ -47,8 +47,8 @@ Leave the unit running for **at least 24 hours** before shipping. Problems with 
 Do the customer's first-time setup once, exactly as they will:
 
 1. Run `sudo bash deploy/prepare-for-shipping.sh --keep-ssh`. The unit wipes itself and powers off.
-2. Power it back on. Within about a minute it should show **NO WIFI / JOIN SPORTSBUG**.
-3. Follow [SETUP-GUIDE.md](SETUP-GUIDE.md) from Step 2 with your phone. The setup page should pop up by itself after you join SPORTSBUG.
+2. Power it back on. Within about a minute it should show **NO WIFI / JOIN SPORTSBUG SETUP / NO PASSWORD**.
+3. Follow [SETUP-GUIDE.md](SETUP-GUIDE.md) from Step 2 with your phone. The setup page should pop up by itself after you join SportsBug Setup. Check that it joins with no password from both an iPhone and an Android phone.
 4. Finish the wizard and confirm scores appear.
 
 ## 5. Prepare for shipping

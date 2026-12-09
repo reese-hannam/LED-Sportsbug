@@ -16,12 +16,12 @@ Setup takes about five minutes.
 
 1. Set the SportsBug on its stand, or hang it where it will live. Keep it within reach of a good Wi-Fi signal.
 2. Plug the power supply into a wall outlet, then into the SportsBug. Push the plug **all the way in**.
-3. Wait about a minute. The panel lights up and shows **NO WIFI**, along with the name and password of its setup network. That's expected: it doesn't know your Wi-Fi yet.
+3. Wait about a minute. The panel lights up and shows **NO WIFI**, along with the name of its setup network. That's expected: it doesn't know your Wi-Fi yet.
 
 ## Step 2: Connect your phone to the SportsBug
 
 1. On your phone, open **Settings, then Wi-Fi**.
-2. Join the network called **SPORTSBUG**. The password is **scoreboard**.
+2. Join the network called **SportsBug Setup**. It has no password.
 3. A setup page should open by itself within a few seconds.
    - If it doesn't, open your web browser and go to **http://10.42.0.1**
    - If your phone warns that the network has no internet, choose to stay connected. That's normal for this step.
@@ -32,10 +32,10 @@ Setup takes about five minutes.
 2. Pick your home network from the list and type its password. If your network isn't listed, tap **Other network…** and type its name.
 3. Tap **Join**.
 
-The SportsBug now leaves its setup network and joins yours, so your phone disconnects from SPORTSBUG. That's expected.
+The SportsBug now leaves its setup network and joins yours, so your phone disconnects from SportsBug Setup. That's expected.
 
 - If it worked, the panel shows **CONNECTED** with the address to open next.
-- If the panel shows **NOT JOINED**, the password was probably wrong. Rejoin SPORTSBUG on your phone, and the setup page opens again so you can retry.
+- If the panel shows **NOT JOINED**, the password was probably wrong. Rejoin SportsBug Setup on your phone, and the setup page opens again so you can retry.
 
 ## Step 4: Finish setup
 
@@ -89,7 +89,7 @@ If your power goes out, you don't need to do anything. Your router may take a fe
 |---|---|
 | The panel is dark | Check that both ends of the power supply are pushed all the way in. Unplug for 10 seconds, then plug back in. |
 | NO WIFI won't go away | Follow Steps 2 and 3. Make sure you're picking a 2.4 GHz network. |
-| NOT JOINED, WRONG PASSWORD | Rejoin SPORTSBUG and type the password again. Passwords are case-sensitive. |
+| NOT JOINED, WRONG PASSWORD | Rejoin SportsBug Setup and type your Wi-Fi password again. Passwords are case-sensitive. |
 | NOT JOINED, NOT IN RANGE | Move the SportsBug closer to your router, then try again. |
 | `sportsbug.local` won't open | Make sure your phone is on the same Wi-Fi as the SportsBug. Use the address shown on the panel, or under **Settings → About**. |
 | Scores aren't showing | The panel shows games when they're scheduled. In the off-season there may be nothing to show. Check that the sport is turned on under **Sports**. |
