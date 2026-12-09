@@ -39,8 +39,18 @@ import threading
 import time
 
 HOTSPOT_NAME = "sportsbug-setup"
-HOTSPOT_SSID = "SPORTSBUG"
-HOTSPOT_PASSWORD = "scoreboard"
+# The setup network is OPEN. With a password it was a WPA handshake between
+# the Pi's Wi-Fi chip and whatever phone or laptop turned up -- and in the
+# field both an iPhone and a Mac were refused at that step ("Unable to join
+# the network"). An open network has no handshake to fail. It only exists
+# while the panel is asking to be set up, and the setup page itself is how
+# the home Wi-Fi password gets to the Pi, as with most smart-home gadgets.
+HOTSPOT_SSID = "SportsBug Setup"
+# Named so phones that saved the old password-protected network don't try
+# that saved copy (and its password) against the new open one.
+OLD_HOTSPOT_SSIDS = ("SPORTSBUG",)
+# Only used if this NetworkManager can't make an open hotspot at all.
+FALLBACK_PASSWORD = "scoreboard"
 # NetworkManager hands out 10.42.0.1 to itself for a shared connection. Port
 # 80: the service listens there too as root (see main.py), and most phones
 # open this page by themselves anyway -- see deploy/system/captive-portal.conf.
@@ -66,7 +76,7 @@ KNOWN_PRIORITY = "10"
 # boot than the panel. So while the hotspot is up with a saved network to go
 # back to, it steps aside every few minutes and lets NetworkManager try. Never
 # while someone is on it, mid-setup.
-RETRY_SECONDS = 180
+RETRY_SECONDS = 300
 RETRY_WAIT_SECONDS = 40
 # Each retry that finds nothing waits twice as long as the last, up to this.
 # A router back from a power cut is caught by the first; a network that's
@@ -94,6 +104,7 @@ _last_join: dict | None = None
 _remembered: list = []
 _last_activity = 0.0
 _retrying = threading.Event()
+_hotspot_password: str | None = None
 _known_cache: tuple[float, list] = (0.0, [])
 
 
@@ -262,7 +273,7 @@ def _list_networks(rescan: bool) -> list[dict]:
         rows = _fields(args, 3)
     seen: dict = {}
     for ssid, signal, security in rows:
-        if not ssid or ssid == HOTSPOT_SSID:
+        if not ssid or ssid == HOTSPOT_SSID or ssid in OLD_HOTSPOT_SSIDS:
             continue
         try:
             strength = int(signal)
@@ -439,14 +450,53 @@ def start_hotspot() -> tuple[bool, str]:
     nets = _list_networks(rescan=True)
     if nets:
         _remembered = nets
+    # Built by hand rather than with `nmcli device wifi hotspot`, which always
+    # sets a password (see HOTSPOT_SSID for why there isn't one). 2.4 GHz on
+    # channel 6, so any phone in any country can see it. Recreated each time
+    # so a profile left by an older version -- with a password -- is never
+    # the one used.
+    global _hotspot_password
+    dev = _wifi_device()
+    base = ["connection", "add", "type", "wifi", "ifname", dev,
+            "con-name", HOTSPOT_NAME, "ssid", HOTSPOT_SSID,
+            # Never back BY ITSELF on the next boot: a panel that raised it
+            # once would otherwise boot into it forever.
+            "connection.autoconnect", "no",
+            "802-11-wireless.mode", "ap",
+            "ipv4.method", "shared"]
+    attempts = [base + ["802-11-wireless.band", "bg", "802-11-wireless.channel", "6",
+                        "ipv6.method", "ignore"],
+                base]   # an older NetworkManager that refuses one of the extras
+    out = ""
+    for args in attempts:
+        _run(["connection", "delete", HOTSPOT_NAME])
+        ok, out = _run(args)
+        if ok:
+            ok, out = _run(["connection", "up", HOTSPOT_NAME], timeout=45)
+        if ok:
+            _hotspot_password = None
+            print(f"wifi: setup hotspot up -- open network '{HOTSPOT_SSID}'", flush=True)
+            return ok, out
+        print(f"wifi: open hotspot failed: {out}", flush=True)
+    # Last resort: nmcli's own hotspot, which insists on a password. Some
+    # devices may refuse it, but a hotspot with a password beats none, and
+    # the panel shows whichever password is really in use.
+    _run(["connection", "delete", HOTSPOT_NAME])
     ok, out = _run(["device", "wifi", "hotspot", "con-name", HOTSPOT_NAME,
-                    "ssid", HOTSPOT_SSID, "password", HOTSPOT_PASSWORD], timeout=45)
+                    "ssid", HOTSPOT_SSID, "password", FALLBACK_PASSWORD], timeout=45)
     if ok:
-        # Stop it coming back BY ITSELF on the next boot. nmcli saves the
-        # hotspot as an ordinary profile, and profiles autoconnect by default,
-        # so a panel that raised it once would boot into it forever after.
+        _hotspot_password = FALLBACK_PASSWORD
         _run(["connection", "modify", HOTSPOT_NAME, "connection.autoconnect", "no"])
+        print(f"wifi: setup hotspot up with password '{FALLBACK_PASSWORD}' (fallback)",
+              flush=True)
+    else:
+        print(f"wifi: setup hotspot could not start: {out}", flush=True)
     return ok, out
+
+
+def hotspot_password() -> str | None:
+    """The setup network's password, or None when it's open (the normal case)."""
+    return _hotspot_password
 
 
 def stop_hotspot() -> bool:

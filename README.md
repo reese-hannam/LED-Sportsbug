@@ -277,8 +277,9 @@ gets its own screen in the rotation. You can turn that screen off in Bets.
 At a new house the panel won't know the Wi-Fi. After about 45 seconds it
 starts its own hotspot and shows these instructions on the panel:
 
-1. On your phone, join the Wi-Fi network **`SPORTSBUG`** (password `scoreboard`).
-2. Open **http://10.42.0.1:8080**, go to **Settings → Scan**, pick
+1. On your phone or laptop, join the Wi-Fi network **`SportsBug Setup`**. It
+   has no password. If the device warns there's no internet, stay connected.
+2. Open **http://10.42.0.1**, go to **Settings → Scan**, pick
    the house Wi-Fi and enter its password.
 3. The panel leaves the hotspot and joins that network, so your phone
    disconnects. That's expected. Rejoin the house Wi-Fi and open
@@ -287,6 +288,12 @@ starts its own hotspot and shows these instructions on the panel:
 It remembers every network it joins, so next time it connects by itself. If a
 join fails, the panel shows why (wrong password or out of range) and brings
 the hotspot back.
+
+The setup network is open on purpose: with a password, some phones and Macs
+were refused by the Pi's Wi-Fi chip and could never start setup. It only
+exists while the panel is asking to be set up. While a remembered network is
+saved, the hotspot steps aside for under a minute every five minutes or more
+to check whether that network is back; the panel shows WIFI CONNECTING then.
 
 ---
 
