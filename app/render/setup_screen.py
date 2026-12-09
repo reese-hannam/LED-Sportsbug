@@ -3,8 +3,7 @@
 These take over the whole display rather than joining the rotation. A panel
 that can't reach the internet has nothing else worth saying, and the one thing
 you need from across the room is what to do about it -- the network to join,
-the password, and the address to open. All three are on screen at once so
-nobody has to remember a step.
+whether it needs a password, and the address to open.
 """
 
 from . import bigtext
@@ -20,13 +19,14 @@ GREEN = (60, 210, 100)
 BOX = (2, 2, WIDTH - 4, HEIGHT - 4)
 
 
-def draw_no_wifi(canvas, ssid: str, password: str, url: str) -> None:
-    """The hotspot is up and waiting to be joined."""
+def draw_no_wifi(canvas, ssid: str, password: str | None, url: str) -> None:
+    """The hotspot is up and waiting to be joined. Normally it's an open
+    network, and saying so ends the hunt for a password that doesn't exist."""
     heading, join, creds, where = rows(BOX, [3, 2, 3, 2], gap=1)
     bigtext.fill(canvas, "NO WIFI", heading, RED)
     bigtext.fill(canvas, "JOIN", join, DIM)
-    bigtext.fill(canvas, ssid, creds, AMBER)
-    bigtext.fill(canvas, f"PW {password}", where, WHITE)
+    bigtext.fill(canvas, ssid.upper(), creds, AMBER)
+    bigtext.fill(canvas, f"PW {password}" if password else "NO PASSWORD", where, WHITE)
 
 
 def draw_no_wifi_alt(canvas, url: str) -> None:
@@ -112,7 +112,7 @@ def draw(canvas, network: dict, phase: float, host: str) -> bool:
         elif step == screens - 1:
             draw_no_wifi_alt(canvas, wifi.HOTSPOT_URL)
         else:
-            draw_no_wifi(canvas, wifi.HOTSPOT_SSID, wifi.HOTSPOT_PASSWORD,
+            draw_no_wifi(canvas, wifi.HOTSPOT_SSID, wifi.hotspot_password(),
                          wifi.HOTSPOT_URL)
         return True
 

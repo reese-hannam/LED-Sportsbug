@@ -10,7 +10,7 @@ page on your phone. Nothing to install on the phone, no account, no API keys.
 > **This is the `commercial` branch**: the edition built for units that are
 > sold or given away. It adds a first-time setup wizard, one-tap software
 > updates from this branch, automatic Wi-Fi recovery, a setup page that opens
-> by itself on the SPORTSBUG hotspot, and a self-healing service.
+> by itself on the open SportsBug Setup network, and a self-healing service.
 >
 > - Customer instructions (print one for the box): [docs/SETUP-GUIDE.md](docs/SETUP-GUIDE.md)
 > - Builder's checklist (flash, install, burn-in, wipe, ship, release updates): [docs/BUILDING-A-UNIT.md](docs/BUILDING-A-UNIT.md)
@@ -288,7 +288,8 @@ gets its own screen in the rotation. You can turn that screen off in Bets.
 At a new house the panel won't know the Wi-Fi. After about 45 seconds it
 starts its own hotspot and shows these instructions on the panel:
 
-1. On your phone, join the Wi-Fi network **`SPORTSBUG`** (password `scoreboard`).
+1. On your phone or laptop, join the Wi-Fi network **`SportsBug Setup`**. It
+   has no password.
 2. The setup page opens by itself. If it doesn't, open **http://10.42.0.1**.
    Pick the house Wi-Fi and enter its password (or use **Settings → Scan**).
 3. The panel leaves the hotspot and joins that network, so your phone
@@ -298,8 +299,12 @@ starts its own hotspot and shows these instructions on the panel:
 It remembers every network it joins, so next time it connects by itself. If a
 join fails, the panel shows why (wrong password or out of range) and brings
 the hotspot back. If the panel boots before the router (after a power cut),
-it keeps retrying the saved networks every few minutes, as long as nobody is
-using the hotspot.
+it keeps retrying the saved networks every five minutes or more, as long as
+nobody is using the hotspot.
+
+The setup network is open on purpose: with a password, some phones and Macs
+were refused by the Pi's Wi-Fi chip and could never start setup. It only
+exists while the panel is asking to be set up.
 
 ### Software updates
 

@@ -1160,6 +1160,65 @@ def check_wall(quick=False):
 
 # -- assets -----------------------------------------------------------------
 
+def check_hotspot():
+    """The setup hotspot is an OPEN 2.4 GHz network anything can join, never
+    comes back by itself on boot, and a Pi whose NetworkManager won't make an
+    open one still gets a hotspot -- with the panel showing its password."""
+    section("HOTSPOT")
+    from app import wifi
+    calls = []
+    saved = (wifi._run, wifi.available, wifi.status, wifi._list_networks, wifi._wifi_device)
+    refuse = set()
+
+    def fake(args, timeout=None):
+        calls.append(args)
+        if args[:2] == ["connection", "add"] and ("extras" in refuse and "802-11-wireless.band" in args
+                                                   or "all" in refuse):
+            return False, "refused"
+        return True, ""
+    try:
+        wifi.available = lambda: True
+        wifi.status = lambda: {"hotspot": False}
+        wifi._list_networks = lambda rescan: []
+        wifi._wifi_device = lambda: "wlan0"
+        wifi._run = fake
+        ok, _ = wifi.start_hotspot()
+        add = next((c for c in calls if c[:2] == ["connection", "add"]), [])
+        opts = dict(zip(add[2::2], add[3::2]))
+        check("hotspot/open, 2.4 GHz, never autoconnects",
+              ok and not any(k.startswith(("wifi-sec", "802-11-wireless-security")) for k in opts)
+              and opts.get("802-11-wireless.band") == "bg"
+              and opts.get("connection.autoconnect") == "no"
+              and wifi.hotspot_password() is None, opts)
+        check("hotspot/raised after it's built", ["connection", "up", wifi.HOTSPOT_NAME] in calls)
+        calls.clear()
+        refuse.add("extras")
+        ok, _ = wifi.start_hotspot()
+        check("hotspot/still open on an older NetworkManager",
+              ok and wifi.hotspot_password() is None
+              and not any(c[:3] == ["device", "wifi", "hotspot"] for c in calls), calls)
+        calls.clear()
+        refuse.add("all")
+        ok, _ = wifi.start_hotspot()
+        check("hotspot/falls back to one with a password, and says so",
+              ok and wifi.hotspot_password() == wifi.FALLBACK_PASSWORD
+              and any(c[:3] == ["device", "wifi", "hotspot"] for c in calls), calls)
+    finally:
+        (wifi._run, wifi.available, wifi.status, wifi._list_networks, wifi._wifi_device) = saved
+        wifi._hotspot_password = None
+
+    from app.render import setup_screen
+    for pw, want in ((None, "NO PASSWORD"), ("scoreboard", "PW scoreboard")):
+        shown = []
+        real_fill = setup_screen.bigtext.fill
+        setup_screen.bigtext.fill = lambda canvas, text, box, color: shown.append(text)
+        try:
+            setup_screen.draw_no_wifi(NullCanvas(), wifi.HOTSPOT_SSID, pw, wifi.HOTSPOT_URL)
+        finally:
+            setup_screen.bigtext.fill = real_fill
+        check(f"hotspot/panel says {want}", want in shown and "SPORTSBUG SETUP" in shown, shown)
+
+
 def check_assets():
     section("ASSETS")
     missing = [f"{n}.bdf" for n in bigtext.LADDER
@@ -1523,6 +1582,7 @@ def main():
     check_idle()
     check_weeks()
     check_nba()
+    check_hotspot()
     check_assets()
 
     print()
