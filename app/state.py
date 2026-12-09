@@ -26,7 +26,7 @@ from .delay import DelayBuffer
 from .render.schedule_bug import LOOKS as SCHEDULE_LOOKS, LOOK_LABEL as SCHEDULE_LABEL, ROWS as SCHEDULE_ROWS
 from .render import lifestyle_clock, lifestyle_countdown, lifestyle_faces
 from .render import lifestyle_theme as theme
-from .wall import faces as wall_faces, widgets as wall_widgets
+from .wall import faces as wall_faces, settings as wall_settings, widgets as wall_widgets
 from .sources.base import Game, FINAL, PRE, sort_games
 from .sources.replay import list_recordings
 from .sources.teams import teams as team_roster
@@ -221,7 +221,10 @@ class AppState:
         self.countdowns: list[dict] = []
         self.faces: list[dict] = []
         # v2: the wall. Every lifestyle screen is a face now -- see app/wall/.
-        self.wall_faces: list[dict] = []
+        # The owner's wall choices (wall/settings.py); wall_faces is BUILT
+        # from them and never edited directly.
+        self.wall = wall_settings.default()
+        self.wall_faces: list[dict] = wall_settings.build(self.wall, [])
         self.wall_rotate_seconds = 15.0
         self.setup_done = False
         # Games for team widgets whose sport isn't on the sports rotation,
@@ -308,6 +311,8 @@ class AppState:
             "message_text": self.message_text,
             "countdowns": self.countdowns,
             "faces": self.faces,
+            "wall": self.wall,
+            # Still written so an older version reading this file keeps a wall.
             "wall_faces": self.wall_faces,
             "wall_rotate_seconds": self.wall_rotate_seconds,
         })
@@ -498,21 +503,21 @@ class AppState:
                 data.get("wall_rotate_seconds", self.wall_rotate_seconds))))
         except (TypeError, ValueError):
             pass
-        stored_wall = data.get("wall_faces")
-        cd_ids = {c["id"] for c in self.countdowns}
-        if isinstance(stored_wall, list):
-            self.wall_faces = [f for f in (wall_faces.clean_face(x, cd_ids) for x in stored_wall)
-                               if f]
+        if isinstance(data.get("wall"), dict):
+            self.wall = wall_settings.clean(data["wall"])
         else:
-            # First run of v2: carry the v1 lifestyle screens across as faces,
-            # or start from the two default faces if there weren't any. A v1
-            # file too mangled to migrate still has to boot, so anything that
-            # raises here just means starting from the defaults.
+            # Before designs the wall was hand-built faces: keep what it showed
+            # as near as the settings can say it. Anything that raises means
+            # starting from the defaults -- a bad old config must still boot.
             try:
-                self.wall_faces = wall_faces.from_v1(data) or wall_faces.defaults()
-            except Exception as e:  # noqa: BLE001 -- a bad old config must not stop boot
-                print(f"config: v1 screens not migrated: {type(e).__name__}: {e}", flush=True)
-                self.wall_faces = wall_faces.defaults()
+                old = data.get("wall_faces")
+                if not isinstance(old, list):
+                    old = wall_faces.from_v1(data)
+                self.wall = wall_settings.from_faces(old)
+            except Exception as e:  # noqa: BLE001
+                print(f"config: wall not migrated: {type(e).__name__}: {e}", flush=True)
+                self.wall = wall_settings.default()
+        self._rebuild_wall()
 
     # -- mode ---------------------------------------------------------------
 
@@ -876,6 +881,7 @@ class AppState:
               "target_iso": target_iso}
         with self._lock:
             self.countdowns.append(cd)
+            self._rebuild_wall()
         self.persist()
         return cd
 
@@ -891,10 +897,7 @@ class AppState:
                     for slot in face.get("slots") or []:
                         if slot.get("kind") == "countdown" and slot.get("countdown_id") == countdown_id:
                             slot["countdown_id"] = None
-                for face in self.wall_faces:
-                    for w in face.get("widgets") or []:
-                        if w.get("opts", {}).get("countdown_id") == countdown_id:
-                            w["opts"]["countdown_id"] = None
+                self._rebuild_wall()
         if removed:
             self.persist()
         return removed
@@ -953,40 +956,17 @@ class AppState:
     def wall_face(self, face_id: str) -> dict | None:
         return next((f for f in self.wall_faces if f["id"] == face_id), None)
 
-    def save_wall_face(self, raw: dict) -> dict | None:
-        """Create or replace a face. Returns the stored, cleaned face."""
-        face = wall_faces.clean_face(raw, self._countdown_ids())
-        if face is None:
-            return None
-        with self._lock:
-            for i, f in enumerate(self.wall_faces):
-                if f["id"] == face["id"]:
-                    self.wall_faces[i] = face
-                    break
-            else:
-                self.wall_faces.append(face)
-        self.persist()
-        return face
+    def _rebuild_wall(self) -> None:
+        # A new list, swapped in whole: the render loop reads it unlocked.
+        self.wall_faces = wall_settings.build(self.wall, self.countdowns)
 
-    def delete_wall_face(self, face_id: str) -> bool:
+    def set_wall(self, patch: dict) -> dict:
+        """Apply a partial change to the wall settings."""
         with self._lock:
-            before = len(self.wall_faces)
-            self.wall_faces = [f for f in self.wall_faces if f["id"] != face_id]
-            removed = len(self.wall_faces) != before
-        if removed:
-            self.persist()
-        return removed
-
-    def order_wall_faces(self, ids: list) -> None:
-        with self._lock:
-            rank = {fid: i for i, fid in enumerate(ids)}
-            # A new list rather than sort() in place: CPython empties a list
-            # while sorting it, so the render loop reading the faces at that
-            # instant saw NONE, decided the rotation had changed, and jumped
-            # back to the first face.
-            self.wall_faces = sorted(self.wall_faces,
-                                     key=lambda f: rank.get(f["id"], len(rank)))
+            self.wall = wall_settings.clean(patch, self.wall)
+            self._rebuild_wall()
         self.persist()
+        return self.wall
 
     def wall_team_sports(self) -> set:
         """Sports a team widget on an active face needs scores for."""
@@ -1228,11 +1208,9 @@ class AppState:
             "faces": self.faces,
             "wall": {
                 "faces": self.wall_faces,
+                "settings": self.wall,
                 "rotate_seconds": self.wall_rotate_seconds,
-                "templates": wall_faces.template_list(),
-                "widgets": wall_widgets.schema(),
-                "palette": [{"name": n, "hex": h} for n, h in wall_faces.PALETTE],
-                "grid": {"cols": wall_faces.COLS, "rows": wall_faces.ROWS},
+                **wall_settings.catalog(),
                 "team_sports": sorted(self.wall_team_sports()),
             },
             "face_layouts": [

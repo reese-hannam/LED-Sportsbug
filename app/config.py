@@ -96,6 +96,9 @@ DEFAULTS = {
     # v2 wall faces. None (rather than []) means "never set up", which is what
     # tells AppState to build them from the v1 lifestyle screens above.
     "wall_faces": None,
+    # The wall's settings (app/wall/settings.py). None means "never set", so
+    # AppState carries across whatever the older faces above were showing.
+    "wall": None,
     "wall_rotate_seconds": 15.0,
     # False until the owner finishes the first-time setup in the control
     # center (app/web/static/setup.js). A config saved before this setting
@@ -137,8 +140,8 @@ def _valid(key: str, value) -> bool:
         # NaN and inf parse fine from JSON, and a NaN rotate time compares
         # false against everything -- the rotation would simply never move.
         return isinstance(value, (int, float)) and math.isfinite(value)
-    if default is None:   # wall_faces: None means "never set up"
-        return isinstance(value, list)
+    if default is None:   # wall_faces / wall: None means "never set up"
+        return isinstance(value, dict) if key == "wall" else isinstance(value, list)
     return isinstance(value, type(default))
 
 

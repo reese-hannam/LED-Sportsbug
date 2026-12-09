@@ -1066,6 +1066,44 @@ def check_wall(quick=False):
                             spilled.append(f"{tpl}/{fam}/{wt} {t:%H:%M}")
     check("wall/clocks fit at every time", not spilled, spilled[:5])
 
+    # Clock designs: every design, both formats, with and without seconds,
+    # across the day -- nothing raises and nothing leaves the panel.
+    from app.wall import designs as dz
+    from app.wall import settings as ws
+    bad = []
+    for key in dz.DESIGNS:
+        for h24 in (False, True):
+            for secs in (False, True):
+                for hour in hours:
+                    for minute in (0, 47, 58):
+                        t = datetime.datetime(2026, 9, 30, hour, minute, 58).astimezone()
+                        face = ws.build(ws.clean({"design": key, "hour24": h24, "seconds": secs}), [])[0]
+                        try:
+                            p = wr.compose(face, st, t)
+                            if p.img.getbbox() is None:
+                                bad.append(f"{key} {t:%H:%M} drew nothing")
+                        except Exception as e:  # noqa: BLE001 -- reported as a failure
+                            bad.append(f"{key} {t:%H:%M}: {type(e).__name__}: {e}")
+    check("wall/designs draw at every time", not bad, bad[:5])
+
+    s0 = ws.clean({"design": "nope", "color": "-F0000", "show": {"weather": 1, "x": True},
+                   "message": 7, "team": "nfl:"})
+    check("wall/settings drop junk", s0["design"] == dz.DEFAULT and s0["color"] == "#FFFFFF"
+          and s0["show"]["weather"] is True and "x" not in s0["show"] and s0["team"] == "", s0)
+    on = ws.clean({"show": {k: True for k in ws.EXTRAS}, "message": "Hi", "team": "nfl:CLE"})
+    built = [f["id"] for f in ws.build(on, st.countdowns)]
+    check("wall/extras become screens, clock first",
+          built[0] == "clock" and {"weather", "calendar", "message", "team"} <= set(built)
+          and sum(i.startswith("cd-") for i in built) == len(st.countdowns), built)
+    check("wall/empty message and no team add no screen",
+          [f["id"] for f in ws.build(ws.clean({"show": {"message": True, "team": True}}), [])]
+          == ["clock"])
+    old = [fc.from_template("agenda"), fc.from_template("hero")]
+    old[1]["widgets"][0]["opts"].update(style="segment", hour24=True)
+    m = ws.from_faces(old)
+    check("wall/old faces carry across", m["design"] == "retro" and m["hour24"]
+          and m["show"]["weather"] and m["show"]["calendar"], m)
+
     # Finals get their own screen; every sport's must stay on the panel.
     from app.render import final_bug
     from app.sources.base import FINAL

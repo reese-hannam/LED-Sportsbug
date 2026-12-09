@@ -667,6 +667,7 @@ def draw_countdown(p, box, o, ctx):
 # =============================================================================
 
 def _wrap(text, family, weight, size, width):
+    """Greedy wrap -- used only to test whether text fits at all."""
     f = tp.font(family, weight, size)
     lines = []
     for para in text.split("\n"):
@@ -682,52 +683,143 @@ def _wrap(text, family, weight, size, width):
     return [ln for ln in lines if ln] or [""]
 
 
+def _line_w(words, fk, gap):
+    """Width of a line set word by word on the INK of each word. Spacing by
+    the font's advance widths left "Welcome home!" with no visible gap at
+    small sizes (hinting moves the ink), and double gaps elsewhere."""
+    return sum(tp.ink_size(wd, *fk)[0] for wd in words) + gap * (len(words) - 1)
+
+
+def _balanced(words, n, fk, gap):
+    """`words` split into `n` lines with the longest line as short as it can
+    be, so a two-line sign is two similar lines rather than one long line and
+    a stray word. Messages are short, so trying every split is cheap."""
+    if n > len(words):
+        return None
+    best = None
+
+    def walk(start, left, acc):
+        nonlocal best
+        if left == 1:
+            lines = acc + [words[start:]]
+            worst = max(_line_w(ln, fk, gap) for ln in lines)
+            if best is None or worst < best[0]:
+                best = (worst, lines)
+            return
+        for end in range(start + 1, len(words) - left + 2):
+            walk(end, left - 1, acc + [words[start:end]])
+    walk(0, n, [])
+    return best
+
+
+MESSAGE_MAX = 24   # px: past this a short message stops looking like a sign
+MESSAGE_MARGIN = (7, 5)
+
+
+def _gap(size):
+    return max(4, round(size * 0.40))
+
+
+def _fit_lines(paras, n, fam, wt, w, h):
+    """The largest size at which the paragraphs fit in exactly `n` lines, as
+    (size, weight, lines, line_h), or None."""
+    if n < len(paras) or n > sum(len(p) for p in paras):
+        return None
+    for size in range(min(MESSAGE_MAX, h), 7, -1):
+        weight = tp.crisp_weight(size, wt)
+        fk = (fam, weight, size)
+        asc, desc = tp.font(*fk).getmetrics()
+        line_h = round((asc + desc) * 1.02)
+        cap = tp.ink_size("H", *fk)[1]
+        if line_h * (n - 1) + cap + desc > h:
+            continue
+        # Share the extra lines out: the longest paragraphs get them first.
+        counts = [1] * len(paras)
+        for _ in range(n - len(paras)):
+            i = max((j for j in range(len(paras)) if counts[j] < len(paras[j])),
+                    key=lambda j: _line_w(paras[j], fk, _gap(size)) / counts[j], default=None)
+            if i is None:
+                return None
+            counts[i] += 1
+        lines = []
+        for words, c in zip(paras, counts):
+            got = _balanced(words, c, fk, _gap(size))
+            if not got or got[0] > w:
+                break
+            lines += got[1]
+        else:
+            return size, weight, lines, line_h
+    return None
+
+
+def _message_layout(text, fam, wt, w, h):
+    """Fewest lines that still let the message be nearly as big as it can
+    get: "Merry Christmas / from the Hannams" beats three ragged lines that
+    are a pixel taller."""
+    paras = [p.split() for p in text.split("\n") if p.split()]
+    options = [o for o in (_fit_lines(paras, n, fam, wt, w, h) for n in range(1, 7)) if o]
+    if not options:
+        return None
+    top = max(o[0] for o in options)
+    return next(o for o in options if o[0] >= top * 0.8)
+
+
 def draw_message(p, box, o, ctx):
     main, accent = colors(o, ctx)
     text = (o.get("text") or "").strip()
-    box = inset(box, 2)
+    mx, my = MESSAGE_MARGIN if box[2] >= 96 else (3, 2)
+    box = inset(box, mx, my)
     if not text:
         p.text_box("Type a message", box, tp.tint(accent, 0.8), hi=11)
         return
     fam = o.get("font") or "classic"
     wt = o.get("weight") or "regular"
     x, y, w, h = box
-    lines, line_h, size = [], 8, 8
-    for size in range(min(40, h), 7, -1):
-        wt = tp.crisp_weight(size, o.get("weight") or "regular")
-        lines = _wrap(text, fam, wt, size, w)
-        line_h = round(size * 1.08)
-        if line_h * len(lines) <= h + size * 0.2 and all(
-                tp.ink_size(ln, fam, wt, size)[0] <= w for ln in lines):
-            break
-    else:
+    layout = _message_layout(text, fam, wt, w, h)
+    if layout is None:
         # Too long to fit whole even small: keep the lines that fit and end
         # the last on an ellipsis, so it reads as cut short rather than lost.
-        keep = max(1, int((h + size * 0.2) // line_h))
+        size = 8
+        weight = tp.crisp_weight(size, wt)
+        asc, desc = tp.font(fam, weight, size).getmetrics()
+        line_h = asc + desc
+        lines = _wrap(text, fam, weight, size, w)
+        keep = max(1, h // line_h)
         cut = len(lines) > keep
         lines = lines[:keep]
         for i, ln in enumerate(lines):
-            last = cut and i == len(lines) - 1
-            while ln and tp.ink_size(ln + ("…" if last else ""), fam, wt, size)[0] > w:
-                ln = ln[:-1].rstrip()
-            lines[i] = ln + ("…" if last else "")
-    total = line_h * len(lines)
-    top = y + (h - total) / 2
-    f = tp.font(fam, wt, size)
-    asc = f.getmetrics()[0]
+            # A single word wider than the box is cut too, not just the
+            # last line -- nothing may draw outside the message's cells.
+            end = "…" if (cut and i == len(lines) - 1) else ""
+            if end or tp.ink_size(ln, fam, weight, size)[0] > w:
+                end = "…"
+                while ln and tp.ink_size(ln + end, fam, weight, size)[0] > w:
+                    ln = ln[:-1].rstrip()
+            lines[i] = [ln + end]   # one 'word': set as a single run
+    else:
+        size, weight, lines, line_h = layout
+    fk = (fam, weight, size)
+    asc, desc = tp.font(*fk).getmetrics()
+    gap = _gap(size)
+    # Centre the block on what's actually lit: the first line's capitals down
+    # to the last line's baseline, or its descenders if it has any.
+    cap = tp.ink_size("H", *fk)[1]
+    has_desc = any(ch in "gjpqy,;()" for ch in " ".join(lines[-1]))
+    block = line_h * (len(lines) - 1) + cap + (round(desc * 0.8) if has_desc else 0)
+    base0 = round(y + (h - block) / 2 + cap)
     align = o.get("align") or "m"
-    for i, ln in enumerate(lines):
-        lw = f.getlength(ln)
-        lx = x if align == "l" else x + (w - lw) / 2
-        # Drawn on a shared baseline grid, not ink-centred line by line, so a
-        # line without capitals doesn't float.
-        m = tp.mask(ln, fam, wt, size)
-        if m is None:
-            continue
-        img, dx, dy = m
-        py = round(top + i * line_h + (dy + (line_h - asc) / 2))
-        p.img.paste(tuple(main), (round(lx + dx), py, round(lx + dx) + img.width,
-                                  py + img.height), img)
+    for i, words in enumerate(lines):
+        lw = _line_w(words, fk, gap)
+        lx = round(x if align == "l" else x + (w - lw) / 2)
+        base = base0 + i * line_h
+        for word in words:
+            m = tp.mask(word, *fk)
+            if m is None:
+                continue
+            img, _, dy = m
+            py = base - asc + dy
+            p.img.paste(tuple(main), (lx, py, lx + img.width, py + img.height), img)
+            lx += img.width + gap
 
 
 # =============================================================================
@@ -1007,6 +1099,27 @@ WIDGETS = {
         ],
     },
 }
+
+def _draw_design(p, box, o, ctx):
+    from . import designs
+    designs.draw(p, box, o, ctx)
+
+
+def _design_choices():
+    from . import designs
+    return [(k, v[0]) for k, v in designs.DESIGNS.items()]
+
+
+# A finished full-panel clock (see designs.py). Not offered as a widget to
+# place: the wall makes it from the owner's design choice.
+WIDGETS["design"] = {
+    "label": "Clock design", "min": (8, 4), "size": (8, 4), "draw": _draw_design,
+    "options": [
+        choice("design", "Design", _design_choices(), "classic"),
+        toggle("hour24", "24-hour"),
+        toggle("seconds", "Seconds"),
+    ],
+}
 KINDS = tuple(WIDGETS)
 
 
@@ -1016,7 +1129,7 @@ def defaults(kind: str) -> dict:
 
 def granularity(kind: str, o: dict, ctx) -> int:
     """How often this widget's picture changes, in seconds."""
-    if kind == "clock" and o.get("seconds"):
+    if kind in ("clock", "design") and o.get("seconds"):
         return 1
     if kind == "countdown":
         cd = ctx.countdown(o.get("countdown_id"))
