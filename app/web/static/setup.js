@@ -453,7 +453,7 @@ Object.assign(ACTIONS, {
       try { await POST('/api/device/restart'); } catch (e) { return; }
       waitForRestart('Restarting…');
     }}]),
-  'device-reset': () => actionSheet('Reset every setting to how it came? Your teams, bets and faces are erased. Wi-Fi stays connected.', [
+  'device-reset': () => actionSheet('Reset every setting to how it came? Your teams, bets and wall settings are erased. Wi-Fi stays connected.', [
     {label: 'Reset all settings', danger: true, run: async () => {
       try { await POST('/api/device/reset'); } catch (e) { return; }
       waitForRestart('Resetting…');
