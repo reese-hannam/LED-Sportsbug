@@ -1207,6 +1207,55 @@ def check_hotspot():
         (wifi._run, wifi.available, wifi.status, wifi._list_networks, wifi._wifi_device) = saved
         wifi._hotspot_password = None
 
+    # Joining: a WPA2/WPA3 network is joined as WPA2 (the Pi's chip fails
+    # WPA3), and a failed join never deletes a saved network that worked.
+    def join_case(join_ok):
+        profiles = {"Home": "Home"}   # name -> ssid: the working saved one
+        log = []
+
+        def nm(args, timeout=None):
+            log.append(args)
+            if args[:2] == ["connection", "add"]:
+                profiles[args[args.index("con-name") + 1]] = args[args.index("ssid") + 1]
+            elif args[:3] == ["connection", "delete", "id"]:
+                profiles.pop(args[3], None)
+            elif args[:3] == ["connection", "modify", "id"] and "connection.id" in args:
+                profiles[args[-1]] = profiles.pop(args[3])
+            elif args[:3] == ["connection", "up", "id"] and args[3].endswith("(new)"):
+                return join_ok, "" if join_ok else "Error: Secrets were required, but not provided."
+            return True, ""
+        online = {"v": False}
+        wifi._run = nm
+        wifi.stop_hotspot = lambda: True
+        wifi.start_hotspot = lambda: (log.append(["HOTSPOT"]), (True, ""))[1]
+        wifi._await_network = lambda ssid, timeout=0: {"ssid": ssid, "security": "WPA2 WPA3",
+                                                        "signal": 70, "secured": True}
+        wifi._saved_profiles = lambda: list(profiles)
+        wifi._ssid_of = lambda name: profiles.get(name, name)
+        wifi._wait_online = lambda timeout=0: join_ok or online["v"]
+        wifi.status = lambda: {"ssid": "Home", "online": online["v"], "hotspot": False}
+        wifi._wifi_device = lambda: "wlan0"
+        ok, why = wifi._connect("Home", "right-password")
+        return ok, why, profiles, log
+    saved_more = (wifi._run, wifi.stop_hotspot, wifi.start_hotspot, wifi._await_network,
+                  wifi._saved_profiles, wifi._ssid_of, wifi._wait_online, wifi.status,
+                  wifi._wifi_device)
+    try:
+        ok, why, profiles, log = join_case(True)
+        add = next(c for c in log if c[:2] == ["connection", "add"])
+        check("wifi/WPA2-WPA3 network joined as WPA2",
+              ok and add[add.index("wifi-sec.key-mgmt") + 1] == "wpa-psk", add)
+        check("wifi/new password replaces the saved one", list(profiles) == ["Home"], profiles)
+        ok, why, profiles, log = join_case(False)
+        check("wifi/failed join keeps the network that worked",
+              not ok and "Home" in profiles and "Home (new)" not in profiles, profiles)
+        check("wifi/failed join says the password didn't work", "didn't work" in why, why)
+    finally:
+        (wifi._run, wifi.stop_hotspot, wifi.start_hotspot, wifi._await_network,
+         wifi._saved_profiles, wifi._ssid_of, wifi._wait_online, wifi.status,
+         wifi._wifi_device) = saved_more
+        wifi._forget_known_cache()
+
     from app.render import setup_screen
     for pw, want in ((None, "NO PASSWORD"), ("scoreboard", "PW scoreboard")):
         shown = []

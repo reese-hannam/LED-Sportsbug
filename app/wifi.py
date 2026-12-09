@@ -282,7 +282,8 @@ def _list_networks(rescan: bool) -> list[dict]:
         current = seen.get(ssid)
         if current is None or strength > current["signal"]:
             seen[ssid] = {"ssid": ssid, "signal": strength,
-                          "secured": bool(security and security != "--")}
+                          "secured": bool(security and security != "--"),
+                          "security": security or ""}
     return sorted(seen.values(), key=lambda n: -n["signal"])
 
 
@@ -344,15 +345,37 @@ def _profiles_for(ssid: str) -> list[str]:
     return [name for name in _saved_profiles() if _ssid_of(name) == ssid]
 
 
-def _await_network(ssid: str, timeout: float = SCAN_WAIT_SECONDS) -> bool:
-    """Rescan until `ssid` is visible, or give up."""
+def _await_network(ssid: str, timeout: float = SCAN_WAIT_SECONDS) -> dict | None:
+    """Rescan until `ssid` is visible, and return what the scan says about
+    it -- or None after `timeout`."""
     deadline = time.time() + timeout
     while True:
-        if any(n["ssid"] == ssid for n in _list_networks(rescan=True)):
-            return True
+        net = next((n for n in _list_networks(rescan=True) if n["ssid"] == ssid), None)
+        if net is not None:
+            return net
         if time.time() >= deadline:
-            return False
+            return None
         time.sleep(2)
+
+
+def _key_mgmt(security: str) -> str | None:
+    """How to sign in to a network the scan describes as `security`, or None
+    to leave it to nmcli.
+
+    WPA2 whenever the network offers it, including "WPA2 WPA3" mixed
+    networks -- now the default on many routers. Left to itself, nmcli picks
+    WPA3 (SAE) on those, the Pi's Wi-Fi chip fails the WPA3 handshake, and
+    NetworkManager reports it as "secrets were required": a correct password
+    shown as a wrong one. Only a WPA3-only network gets SAE.
+    """
+    sec = (security or "").upper()
+    if "802.1X" in sec or "WEP" in sec:
+        return None   # enterprise or WEP: nmcli's own handling, as before
+    if "WPA2" in sec or "WPA1" in sec:
+        return "wpa-psk"
+    if "WPA3" in sec:
+        return "sae"
+    return "wpa-psk"   # not in the scan (a hidden network): WPA2 is the safe bet
 
 
 def _wait_online(timeout: float = ONLINE_WAIT_SECONDS) -> bool:
@@ -385,49 +408,82 @@ def _connect(ssid: str, password: str | None) -> tuple[bool, str]:
     dev = _wifi_device()
     stop_hotspot()
 
-    if not _await_network(ssid):
+    net = _await_network(ssid)
+    if net is None and not password:
         start_hotspot()
         return False, f"Couldn't see {ssid} from here — is it in range?"
 
     existing = _profiles_for(ssid)
+    trial = None
     if password:
-        # Fresh credentials REPLACE whatever was saved. An old profile with a
-        # stale password would otherwise be tried first, fail, and look exactly
-        # like the new password being wrong.
-        for name in existing:
-            _run(["connection", "delete", "id", name])
-        existing = []
-
-    if existing:
+        # A NEW profile, made alongside any saved one rather than in place of
+        # it. Deleting the saved one first meant a typo -- or anything else
+        # that failed the join -- threw away a network that was working, and
+        # left the panel stranded in setup mode at home.
+        trial = f"{ssid} (new)"
+        _run(["connection", "delete", "id", trial])
+        km = _key_mgmt(net["security"] if net else "")
+        if km:
+            args = ["connection", "add", "type", "wifi", "ifname", dev, "con-name", trial,
+                    "ssid", ssid, "wifi-sec.key-mgmt", km, "wifi-sec.psk", password,
+                    "connection.autoconnect", "yes",
+                    "connection.autoconnect-priority", KNOWN_PRIORITY]
+            if net is None:
+                args += ["802-11-wireless.hidden", "yes"]   # typed in, not in the scan
+            ok, out = _run(args)
+            if ok:
+                ok, out = _run(["connection", "up", "id", trial], timeout=45)
+        else:
+            ok, out = _run(["device", "wifi", "connect", ssid, "ifname", dev,
+                            "password", password, "name", trial], timeout=45)
+    elif existing:
         ok, out = _run(["connection", "up", "id", existing[0]], timeout=45)
     else:
-        args = ["device", "wifi", "connect", ssid, "ifname", dev]
-        if password:
-            args += ["password", password]
-        ok, out = _run(args, timeout=45)
+        ok, out = _run(["device", "wifi", "connect", ssid, "ifname", dev], timeout=45)
 
     if ok and _wait_online():
+        if trial:
+            # It works: it replaces whatever was saved for this network.
+            for name in existing:
+                _run(["connection", "delete", "id", name])
+            _run(["connection", "modify", "id", trial, "connection.id", ssid])
         # Remembered, and preferred over anything else on every boot from now.
         for name in _profiles_for(ssid):
             _run(["connection", "modify", "id", name, "connection.autoconnect", "yes",
                   "connection.autoconnect-priority", KNOWN_PRIORITY])
         return True, f"Joined {ssid}."
 
-    # It didn't work. A profile saved with a wrong password would be retried on
-    # every boot and fail every time, so a failed fresh attempt leaves nothing.
-    if password:
-        for name in _profiles_for(ssid):
-            _run(["connection", "delete", "id", name])
-    start_hotspot()
+    # It didn't work. A profile with a password that failed would be retried
+    # on every boot and fail every time, so the new one goes -- and only it.
+    if trial:
+        _run(["connection", "delete", "id", trial])
+    back = _rejoin_saved()
+    if not back:
+        start_hotspot()
 
     lowered = (out or "").lower()
     if ok:
-        return False, f"Joined {ssid} but it never gave the panel an address."
-    if any(w in lowered for w in ("secrets", "password", "802-1x", "psk", "authentication")):
-        return False, f"The password for {ssid} was rejected."
-    if "no network" in lowered or "not found" in lowered:
-        return False, f"Couldn't see {ssid} from here — is it in range?"
-    return False, f"Couldn't join {ssid}: {out.splitlines()[-1] if out else 'no reason given'}"
+        why = f"Joined {ssid} but it never gave the panel an address."
+    elif net is None and password:
+        why = f"Couldn't see {ssid} from here — is it in range?"
+    elif any(w in lowered for w in ("secrets", "password", "802-1x", "psk", "authentication")):
+        why = f"The password for {ssid} didn't work."
+    elif "no network" in lowered or "not found" in lowered:
+        why = f"Couldn't see {ssid} from here — is it in range?"
+    else:
+        why = f"Couldn't join {ssid}: {out.splitlines()[-1] if out else 'no reason given'}"
+    if back:
+        why += f" Still connected to {status().get('ssid') or 'the saved network'}."
+    return False, why
+
+
+def _rejoin_saved() -> bool:
+    """After a failed join, go back to a network that was already saved and
+    working, if one is in range, rather than to setup mode."""
+    if not known(fresh=True):
+        return False
+    _run(["device", "connect", _wifi_device()], timeout=RETRY_WAIT_SECONDS)
+    return _wait_online(RETRY_WAIT_SECONDS)
 
 
 def forget(ssid: str) -> bool:
