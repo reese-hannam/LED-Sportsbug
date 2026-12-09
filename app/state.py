@@ -224,6 +224,9 @@ class AppState:
         # The owner's wall choices (wall/settings.py); wall_faces is BUILT
         # from them and never edited directly.
         self.wall = wall_settings.default()
+        # Faces built by hand in the face editor; they take turns after the
+        # clock and extras, each switched on or off on its own.
+        self.wall_custom: list[dict] = []
         self.wall_faces: list[dict] = wall_settings.build(self.wall, [])
         self.wall_rotate_seconds = 15.0
         self.setup_done = False
@@ -312,6 +315,7 @@ class AppState:
             "countdowns": self.countdowns,
             "faces": self.faces,
             "wall": self.wall,
+            "wall_custom": self.wall_custom,
             # Still written so an older version reading this file keeps a wall.
             "wall_faces": self.wall_faces,
             "wall_rotate_seconds": self.wall_rotate_seconds,
@@ -503,6 +507,17 @@ class AppState:
                 data.get("wall_rotate_seconds", self.wall_rotate_seconds))))
         except (TypeError, ValueError):
             pass
+        cd_ids = self._countdown_ids()
+        stored_custom = data.get("wall_custom")
+        if isinstance(stored_custom, list):
+            self.wall_custom = [f for f in (wall_faces.clean_face(x, cd_ids) for x in stored_custom)
+                                if f and not wall_settings.is_built(f["id"])]
+        elif isinstance(data.get("wall_faces"), list) and not isinstance(data.get("wall"), dict):
+            # Faces from before clock designs: kept, but switched off -- the
+            # settings below already carry across what they were showing.
+            kept = [wall_faces.clean_face(x, cd_ids) for x in data["wall_faces"]]
+            self.wall_custom = [{**f, "active": False} for f in kept
+                                if f and not wall_settings.is_built(f["id"])]
         if isinstance(data.get("wall"), dict):
             self.wall = wall_settings.clean(data["wall"])
         else:
@@ -958,7 +973,7 @@ class AppState:
 
     def _rebuild_wall(self) -> None:
         # A new list, swapped in whole: the render loop reads it unlocked.
-        self.wall_faces = wall_settings.build(self.wall, self.countdowns)
+        self.wall_faces = wall_settings.build(self.wall, self.countdowns, self.wall_custom)
 
     def set_wall(self, patch: dict) -> dict:
         """Apply a partial change to the wall settings."""
@@ -967,6 +982,50 @@ class AppState:
             self._rebuild_wall()
         self.persist()
         return self.wall
+
+    # The owner's own faces. Built screens (the clock, the extras) are made
+    # from settings and can't be saved, deleted or reordered here.
+
+    def save_wall_face(self, raw: dict) -> dict | None:
+        """Create or replace one of the owner's faces."""
+        if wall_settings.is_built(str(raw.get("id") or "")):
+            return None
+        face = wall_faces.clean_face(raw, self._countdown_ids())
+        if face is None or wall_settings.is_built(face["id"]):
+            return None
+        with self._lock:
+            custom = list(self.wall_custom)
+            for i, f in enumerate(custom):
+                if f["id"] == face["id"]:
+                    custom[i] = face
+                    break
+            else:
+                custom.append(face)
+            self.wall_custom = custom
+            self._rebuild_wall()
+        self.persist()
+        return face
+
+    def delete_wall_face(self, face_id: str) -> bool:
+        with self._lock:
+            before = len(self.wall_custom)
+            self.wall_custom = [f for f in self.wall_custom if f["id"] != face_id]
+            removed = len(self.wall_custom) != before
+            if removed:
+                self._rebuild_wall()
+        if removed:
+            self.persist()
+        return removed
+
+    def order_wall_faces(self, ids: list) -> None:
+        with self._lock:
+            rank = {fid: i for i, fid in enumerate(ids)}
+            # A new list rather than sort() in place: the render loop reads
+            # the faces unlocked, and CPython empties a list while sorting it.
+            self.wall_custom = sorted(self.wall_custom,
+                                      key=lambda f: rank.get(f["id"], len(rank)))
+            self._rebuild_wall()
+        self.persist()
 
     def wall_team_sports(self) -> set:
         """Sports a team widget on an active face needs scores for."""
@@ -1209,6 +1268,10 @@ class AppState:
             "wall": {
                 "faces": self.wall_faces,
                 "settings": self.wall,
+                "custom": [f["id"] for f in self.wall_custom],
+                "templates": wall_faces.template_list(),
+                "widgets": [w for w in wall_widgets.schema() if w["key"] != "design"],
+                "grid": {"cols": wall_faces.COLS, "rows": wall_faces.ROWS},
                 "rotate_seconds": self.wall_rotate_seconds,
                 **wall_settings.catalog(),
                 "team_sports": sorted(self.wall_team_sports()),

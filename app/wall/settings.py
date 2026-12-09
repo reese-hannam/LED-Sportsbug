@@ -25,6 +25,7 @@ PALETTE = [
 
 def default() -> dict:
     return {"design": designs.DEFAULT, "color": "#FFFFFF", "hour24": False, "seconds": False,
+            "dial_time": False,
             "show": {k: False for k in EXTRAS}, "message": "", "team": ""}
 
 
@@ -39,7 +40,7 @@ def clean(raw, base=None) -> dict:
     color = wd.parse_color(raw.get("color"))
     if color:
         out["color"] = "#{:02X}{:02X}{:02X}".format(*color)
-    for key in ("hour24", "seconds"):
+    for key in ("hour24", "seconds", "dial_time"):
         if key in raw:
             out[key] = bool(raw[key])
     show = raw.get("show")
@@ -62,14 +63,24 @@ def _face(fid, name, color, kind, opts):
     })
 
 
-def build(s: dict, countdowns: list) -> list:
-    """The faces the wall cycles through, clock first. Ids are fixed per
-    screen so 'show this one now' and the Now tab keep pointing at the right
-    thing as settings change."""
+FIXED_IDS = ("clock", "weather", "calendar", "message", "team")
+
+
+def is_built(face_id: str) -> bool:
+    """Whether a face id is one build() makes, rather than one the owner made."""
+    return face_id in FIXED_IDS or str(face_id).startswith("cd-")
+
+
+def build(s: dict, countdowns: list, custom: list | None = None) -> list:
+    """The faces the wall cycles through: the clock, the extras that are on,
+    then the owner's own faces. Ids are fixed per built screen so 'show this
+    one now' and the Now tab keep pointing at the right thing as settings
+    change."""
     color = s["color"]
     label = designs.DESIGNS[s["design"]][0]
     faces = [_face("clock", f"Clock · {label}", color, "design",
-                   {"design": s["design"], "hour24": s["hour24"], "seconds": s["seconds"]})]
+                   {"design": s["design"], "hour24": s["hour24"], "seconds": s["seconds"],
+                    "dial_time": s["dial_time"]})]
     show = s["show"]
     if show["weather"]:
         faces.append(_face("weather", "Weather", color, "weather", {"view": "today"}))
@@ -91,7 +102,8 @@ def build(s: dict, countdowns: list) -> list:
                 break
         else:
             out.append(f)
-    return out
+    # The owner's faces keep their own on/off; the rotation skips the off ones.
+    return out + [f for f in custom or [] if not is_built(f["id"])]
 
 
 def from_faces(old: list) -> dict:

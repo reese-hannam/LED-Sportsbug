@@ -124,6 +124,17 @@ class WifiCredentials(BaseModel):
     password: str | None = Field(default=None, max_length=64)
 
 
+class WallOrder(BaseModel):
+    ids: list[Annotated[str, Field(max_length=_ID)]] = Field(default=[], max_length=_MANY)
+
+
+class WallPreview(BaseModel):
+    face: dict
+    # Also put it on the panel for a little while, so it can be judged on
+    # the wall rather than on a phone screen.
+    panel: bool = False
+
+
 class Settings(BaseModel):
     show_logos: dict | None = Field(default=None, max_length=10)
     favorites_only: dict | None = Field(default=None, max_length=10)
@@ -956,12 +967,86 @@ def create_app(state, display, queue) -> FastAPI:
         face = ws.build({**s, "show": {k: False for k in ws.EXTRAS}}, [])[0]
         return _png(wall_render.png({**face, "id": "design-" + key}, state))
 
+    # -- the owner's own faces (the face editor) --
+
+    def _face_body(face: dict) -> dict:
+        """A face from the page, with a template that's at least a name --
+        faces.clean_face looks it up in a dict, and a list there would 500."""
+        if not isinstance(face.get("template"), (str, type(None))):
+            face = {**face, "template": None}
+        return face
+
+    @app.post("/api/wall/faces")
+    def wall_create(face: dict):
+        """Create a face. Send `template` alone to start from one."""
+        from ..wall import faces as fc
+        face = _face_body(face)
+        if len(state.wall_custom) >= MAX_FACES:
+            raise HTTPException(409, f"That's the most faces the SportsBug can keep ({MAX_FACES}). "
+                                     "Delete one first.")
+        tpl = face.get("template")
+        if isinstance(tpl, str) and tpl in fc.TEMPLATES and not face.get("widgets"):
+            face = {**fc.from_template(face["template"], face.get("name"),
+                                       state.wall["color"]),
+                    **{k: v for k, v in face.items() if k in ("color", "accent")}}
+        face.pop("id", None)
+        saved = state.save_wall_face(face)
+        if saved is None:
+            raise HTTPException(400, "that isn't a face")
+        return {"ok": True, "face": saved}
+
+    def _custom(face_id: str) -> dict:
+        face = next((f for f in state.wall_custom if f["id"] == face_id), None)
+        if face is None:
+            raise HTTPException(404, "no such face")
+        return face
+
+    @app.put("/api/wall/faces/{face_id}")
+    def wall_update(face_id: str, face: dict):
+        _custom(face_id)
+        saved = state.save_wall_face({**_face_body(face), "id": face_id})
+        if saved is None:
+            raise HTTPException(400, "that isn't a face")
+        return {"ok": True, "face": saved}
+
+    @app.delete("/api/wall/faces/{face_id}")
+    def wall_delete(face_id: str):
+        if not state.delete_wall_face(face_id):
+            raise HTTPException(404, "that face was already deleted")
+        return {"ok": True}
+
+    @app.post("/api/wall/faces/{face_id}/active")
+    def wall_active(face_id: str, active: bool = True):
+        state.save_wall_face({**_custom(face_id), "active": active})
+        return {"ok": True, "active": active}
+
+    @app.post("/api/wall/order")
+    def wall_order(o: WallOrder):
+        state.order_wall_faces(o.ids)
+        return {"ok": True}
+
+    @app.post("/api/wall/preview")
+    def wall_preview(p: WallPreview):
+        """Render a face that hasn't been saved -- the editor's live view."""
+        from ..wall import render as wall_render
+        face = wall_render.clean(_face_body(p.face), state)
+        if p.panel:
+            display["wall_preview"] = (face, time.time() + 20)
+        return _png(wall_render.png(face, state, fresh=True))
+
+    @app.post("/api/wall/preview/stop")
+    def wall_preview_stop():
+        display["wall_preview"] = None
+        return {"ok": True}
+
     @app.post("/api/wall/faces/{face_id}/show")
     def wall_show(face_id: str):
         """Put this face on the panel now -- switching to the wall if needed."""
         face = state.wall_face(face_id)
         if face is None:
             raise HTTPException(404, "no such face")
+        if not face.get("active"):
+            state.save_wall_face({**face, "active": True})
         if not state.lifestyle_mode:
             state.lifestyle_mode = True
             queue.clear()
