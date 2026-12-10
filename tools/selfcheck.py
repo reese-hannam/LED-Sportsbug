@@ -1169,12 +1169,14 @@ def check_wall(quick=False):
     check("wall/analog digital time draws",
           wr.compose(dial, st, now).img.getbbox() is not None)
 
-    # Finals get their own screen; every sport's must stay on the panel.
+    # Finals get their own screen; every sport's must stay on the panel. Drawn
+    # through the real DrawText, which on the Pi only takes a real canvas --
+    # so, like the RENDER section, this runs on the laptop (or emulated).
     from app.render import final_bug
     from app.sources.base import FINAL
     finals = 0
-    for sport, a, h, period in (("nfl", "BAL", "BUF", "F/OT"), ("mlb", "CLE", "NYY", "F/10"),
-                                ("cfb", "MICH", "OSU", "F")):
+    for sport, a, h, period in ((("nfl", "BAL", "BUF", "F/OT"), ("mlb", "CLE", "NYY", "F/10"),
+                                 ("cfb", "MICH", "OSU", "F")) if EMULATE else ()):
         g = Game("f", sport, Team(a, 10), Team(h, 36), state=FINAL, period=period,
                  start_utc="2026-11-02T18:00:00Z", detail={"rank_away": 5})
         canvas = _BoundsCanvas()
