@@ -381,8 +381,8 @@ $(printf '\033[1m== Done. A few steps left\033[0m')
   After that the panel runs on its own, every power-up, no login needed.
   From your phone on the same Wi-Fi:   http://sportsbug.local
 
-  If it can't find a network it makes its own: join SPORTSBUG (password
-  scoreboard) and open http://10.42.0.1
+  If it can't find a network it makes its own: join SportsBug Setup (no
+  password) and open http://10.42.0.1
 
   Useful later:
     journalctl -u sportsbug -f          what it's doing
