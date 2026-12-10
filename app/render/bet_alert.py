@@ -327,7 +327,7 @@ def draw_ticket(canvas, alert):
     # a float rounding up mustn't flip it back to page one for a frame.
     page = max(0, min(page, e.context_pages - 1))
     bets_page.draw_parlay(canvas, e.parlay, e.parlay_legs, page=page,
-                          highlight=e.moved_ids())
+                          highlight=e.moved_ids(), per_page=e.legs_per_page)
 
 
 def draw(canvas, alert) -> None:

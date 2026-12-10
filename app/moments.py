@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 from .bets import evaluate, HIT, BUSTED
 from .bet_events import (PROGRESS, LEG_HIT, BET_HIT, PARLAY_HIT, STYLE_OFF,
-                         DEFAULT_PAGE_SECONDS, bet_card, parlay_hit_card,
+                         DEFAULT_PAGE_SECONDS, LEGS_PER_PAGE, bet_card, parlay_hit_card,
                          sequence, add_tickets, ticket_dead)
 from .events import Event
 from .fantasy_events import FantasyEventDetector, FantasyEvent, TOUCHDOWN
@@ -138,7 +138,8 @@ class PlayEngine:
              game_final: bool = False, now: float | None = None,
              bet_styles=None, bet_durations=None, fantasy_book=None,
              fantasy_styles=None, fantasy_durations=None,
-             parlay_context: bool = False, page_seconds: float = DEFAULT_PAGE_SECONDS):
+             parlay_context: bool = False, page_seconds: float = DEFAULT_PAGE_SECONDS,
+             legs_per_page: int = LEGS_PER_PAGE):
         """Process a game's plays; return (progress for its bets, new moments).
 
         `plays`     every play so far, in order, team abbreviations resolved.
@@ -183,7 +184,8 @@ class PlayEngine:
                 continue
             m = self._moment(game, play, pid, bets, before, derived, book, others, now,
                              bet_styles, bet_durations, fantasy_book, fantasy_styles,
-                             fantasy_durations, parlay_context, page_seconds)
+                             fantasy_durations, parlay_context, page_seconds,
+                             legs_per_page)
             if m is not None:
                 moments.append(m)
 
@@ -195,7 +197,8 @@ class PlayEngine:
             return progress, []
 
         box = self._box_changes(gid, progress, book, others, now, bet_styles,
-                                bet_durations, parlay_context, page_seconds)
+                                bet_durations, parlay_context, page_seconds,
+                                legs_per_page)
         if box is not None:
             moments.append(box)
         self._seed([p for p in progress if p.bet.id in self._fresh], book, others)
@@ -219,7 +222,8 @@ class PlayEngine:
 
     def _moment(self, game, play, pid, bets, before, derived, book, others, now,
                 bet_styles, bet_durations, fantasy_book, fantasy_styles,
-                fantasy_durations, parlay_context, page_seconds) -> Moment | None:
+                fantasy_durations, parlay_context, page_seconds,
+                legs_per_page) -> Moment | None:
         gid = str(game.id)
         after = {b.id: derived(b) for b in bets}
         now_prog = {b.id: evaluate(b, after[b.id], False) for b in bets}
@@ -261,7 +265,8 @@ class PlayEngine:
                                         bet_styles, bet_durations))
         events = sequence(events, book)
         if parlay_context:
-            events = add_tickets(events, book, view, page_seconds, f"play:{gid}:{pid}")
+            events = add_tickets(events, book, view, page_seconds, f"play:{gid}:{pid}",
+                                 legs_per_page)
 
         fantasy = []
         if fantasy_book is not None:
@@ -302,7 +307,7 @@ class PlayEngine:
     # -- the box score ------------------------------------------------------
 
     def _box_changes(self, gid, progress, book, others, now, styles, durations,
-                     parlay_context, page_seconds) -> Moment | None:
+                     parlay_context, page_seconds, legs_per_page) -> Moment | None:
         """What the box score changed that no play accounted for.
 
         Three cases, handled differently on purpose:
@@ -355,7 +360,8 @@ class PlayEngine:
             return None
         events = sequence(events, book)
         if parlay_context:
-            events = add_tickets(events, book, view, page_seconds, f"box:{gid}:{now:.3f}")
+            events = add_tickets(events, book, view, page_seconds, f"box:{gid}:{now:.3f}",
+                                 legs_per_page)
         return Moment(game_id=gid, key=f"box:{gid}:{now:.3f}", cards=events, detected_at=now)
 
     def _seed(self, progress, book, others) -> None:

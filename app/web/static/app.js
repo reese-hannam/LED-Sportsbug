@@ -1328,6 +1328,10 @@ function betsPane(s) {
   }
   html += `<h2>Bet alerts</h2><div class="group">
     ${row('Show bets between games', sw(s.bets_in_rotation, 'data-ch="set" data-key="bets_in_rotation"'))}
+    <div class="row stack"><div class="top"><span>Legs per parlay screen<small class="muted" style="display:block;font-size:13px">${(s.parlay_legs_per_page || 4) < 4
+      ? 'Bigger text, easier to read from across the room. Longer parlays take more screens.'
+      : 'Fits the most on each screen. Pick 3 for bigger text.'}</small></span></div>
+      ${seg((s.parlay_legs_choices || [3, 4]).map(n => [n, `${n} legs`]), s.parlay_legs_per_page || 4, 'data-act="set" data-key="parlay_legs_per_page"', true)}</div>
     ${row('Show the whole parlay after a leg', sw(s.parlay_context, 'data-ch="plctx"'))}
     ${s.parlay_context ? sliderRow('Each parlay screen', s.parlay_page_seconds, FMT.secs, 3, 20, 0.5, 'data-plpage="1"') : ''}
     <div class="row stack"><div class="top"><span>Progress alerts<small class="muted" style="display:block;font-size:13px">${s.bet_progress_pace === 'milestones'

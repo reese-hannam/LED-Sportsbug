@@ -85,6 +85,15 @@ def check_settings():
           f"persist() writes keys config.save() will drop: {dropped}")
     print(f"  {len(defaults)} settings, all persisted and all known to config")
 
+    a = AppState()
+    a.apply({"parlay_legs_per_page": 3})
+    b = AppState()
+    b.apply({"parlay_legs_per_page": 7})
+    check("settings/legs per parlay screen saved, junk refused",
+          a.parlay_legs_per_page == 3 and b.parlay_legs_per_page == 4
+          and a.snapshot()["parlay_legs_per_page"] == 3,
+          (a.parlay_legs_per_page, b.parlay_legs_per_page))
+
 
 def _repo(rel):
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), rel)
@@ -639,6 +648,46 @@ def check_render(quick=False):
           "no ticket card after a full-screen leg card")
     for t in (0.1, 4.5):
         draw(f"bet/ticket t={t}", lambda c, tt=t: bet_alert.draw(c, _at(ticket[0], tt)))
+
+    # Legs per parlay screen: both layouts on every page, the ticket card
+    # following the setting, and a whole leg drawn in ONE color -- before the
+    # game that's white, not the grey numbers beside white names it used to be.
+    from app.bets import LEGS_PER_PAGE_CHOICES, PENDING, evaluate
+    from app.render import bets_page
+    progs = [by[b.id] for b in legs] + [by[under.id]]
+    for per in LEGS_PER_PAGE_CHOICES:
+        for pg in range(bets_page.page_count(progs, per)):
+            draw(f"bet/parlay {per} a screen, page {pg}",
+                 lambda c, n=per, q=pg: bets_page.draw_parlay(c, parlay, progs, page=q,
+                                                              per_page=n))
+    check("render/3 legs a screen: 7 legs take 3 screens",
+          bets_page.page_count(progs, 3) == 3 and bets_page.page_count(progs, 4) == 2,
+          (bets_page.page_count(progs, 3), bets_page.page_count(progs, 4)))
+    t3 = [e for e in add_tickets([lead], book, by, 4.0, "t", 3) if e.kind == PARLAY_TICKET]
+    check("render/the ticket card follows legs per screen",
+          t3 and t3[0].legs_per_page == 3 and t3[0].context_pages == 2
+          and t3[0].duration == 8.0, t3 and (t3[0].legs_per_page, t3[0].context_pages))
+    for t in (0.1, 4.5):
+        draw(f"bet/ticket 3 a screen t={t}", lambda c, tt=t: bet_alert.draw(c, _at(t3[0], tt)))
+
+    class _Colors:
+        width, height = WIDTH, HEIGHT
+
+        def __init__(self):
+            self.px = {}
+
+        def SetPixel(self, x, y, r, g, b):
+            self.px[(x, y)] = (r, g, b)
+
+        def Clear(self):
+            self.px.clear()
+    pre = [evaluate(p.bet, None, False) for p in progs]
+    for per in LEGS_PER_PAGE_CHOICES:
+        c = _Colors()
+        bets_page.draw_parlay(c, parlay, pre, page=0, per_page=per)
+        rows = {rgb for (x, y), rgb in c.px.items() if 14 <= y <= 57 and any(rgb)}
+        check(f"render/{per}-leg parlay before kickoff is all white",
+              rows == {bets_page.STATUS_COLOR[PENDING]} and min(rows.pop()) >= 200, rows)
     for style, teams in itertools.product(("full", "banner"),
                                           (["Yung Gunz"], ["Yung Gunz", "The Other League"])):
         fe = FantasyEvent(kind="touch", athlete_id="1", player_name="Christian McCaffrey",

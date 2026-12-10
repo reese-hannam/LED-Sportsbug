@@ -175,12 +175,14 @@ def build_screens(state: AppState) -> list[tuple]:
         if not legs:
             continue
         grouped.update(p.bet.id for p in legs)
-        # One screen per page of four legs. A six-leg ticket used to show legs
-        # one to four and "+2 more" forever -- the two it promised never came.
-        pages = bets_page.page_count(legs)
+        # One screen per page of legs (three or four, the person's choice). A
+        # six-leg ticket used to show legs one to four and "+2 more" forever --
+        # the two it promised never came.
+        per_page = state.parlay_legs_per_page
+        pages = bets_page.page_count(legs, per_page)
         for page in range(pages):
-            screens.append((f"parlay:{parlay.id}:{page}", "parlay",
-                            (parlay, legs, page if pages > 1 else None)))
+            screens.append((f"parlay:{parlay.id}:{per_page}:{page}", "parlay",
+                            (parlay, legs, page if pages > 1 else None, per_page)))
 
     straight = [p for p in progress if p.bet.id not in grouped]
     for i, page in enumerate(bets_page.paginate(straight)):
@@ -265,6 +267,7 @@ def _box_bets(state, tracker, bet_detector, assembler, games, progress_by_bet, n
                                 durations=state.bet_durations,
                                 parlay_context=state.parlay_context,
                                 page_seconds=state.parlay_page_seconds,
+                                legs_per_page=state.parlay_legs_per_page,
                                 by_bet=progress_by_bet)
     if cards:
         assembler.add_moment(Moment(game_id="", key=f"box:{sport}:{now:.3f}",
@@ -336,7 +339,8 @@ def _follow_plays(state, source, games, engine, assembler, tracker, play_feed,
                 fantasy_book=state.fantasy, fantasy_styles=state.fantasy_styles,
                 fantasy_durations=state.fantasy_durations,
                 parlay_context=state.parlay_context,
-                page_seconds=state.parlay_page_seconds)
+                page_seconds=state.parlay_page_seconds,
+                legs_per_page=state.parlay_legs_per_page)
         except Exception as e:
             # A bad play fetch must never take the scoreboard down.
             state.set_error(f"plays: {type(e).__name__}: {e}")
@@ -1036,7 +1040,7 @@ def main():
                     bets_page.draw_props(canvas, screen[2])
                 elif screen[1] == "parlay":
                     bets_page.draw_parlay(canvas, screen[2][0], screen[2][1],
-                                          page=screen[2][2])
+                                          page=screen[2][2], per_page=screen[2][3])
                 elif screen[1] == "clock":
                     lifestyle_clock.draw(canvas, state.clock_style, state.clock_seconds,
                                          lifestyle_theme.Theme.of(state, "clock"),

@@ -30,6 +30,11 @@ from dataclasses import dataclass, field, asdict
 OVER = "over"
 UNDER = "under"
 
+# Legs on one parlay screen: four fits, three is bigger for reading from far
+# away. A person's setting; four is how it shipped.
+LEGS_PER_PAGE = 4
+LEGS_PER_PAGE_CHOICES = (3, 4)
+
 # Bet status.
 LIVE = "live"        # still in play, not yet decided
 HIT = "hit"          # won, settled

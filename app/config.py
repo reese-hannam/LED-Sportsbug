@@ -60,6 +60,7 @@ DEFAULTS = {
     "bet_progress_pace": "every",
     "bets_in_rotation": True,
     "parlay_page_seconds": 4.0,
+    "parlay_legs_per_page": 4,
     "cfb_filters": [],
     # Lifestyle section: on, the panel rotates these instead of games. Sports
     # polling and alerts keep running underneath either way -- see AppState.
