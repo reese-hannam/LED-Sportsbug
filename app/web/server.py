@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from ..bets import Bet, OVER, UNDER, normalize_goal
+from ..bets import Bet, OVER, UNDER, normalize_goal, LEGS_PER_PAGE_CHOICES
 from ..config import SPORTS, BET_SPORTS
 from ..fantasy import FantasyPlayer, POSITIONS, DEF_PREFIX
 from ..fantasy_events import CATEGORIES, MIN_DURATION, MAX_DURATION
@@ -145,6 +145,7 @@ class Settings(BaseModel):
     schedule_with_live: dict | None = Field(default=None, max_length=10)
     recap: dict | None = Field(default=None, max_length=10)
     bets_in_rotation: bool | None = None
+    parlay_legs_per_page: int | None = None
     nfl_seasontype: int | None = Field(default=None, ge=1, le=4)
     # 0 means "the current one" -- see the refetch loop at the end.
     nfl_year: int | None = Field(default=None, ge=0, le=2100)
@@ -1118,6 +1119,10 @@ def create_app(state, display, queue) -> FastAPI:
             from ..render import lifestyle_clock
             if s.clock_style not in lifestyle_clock.STYLES:
                 raise HTTPException(400, f"unknown clock style: {s.clock_style}")
+        if (s.parlay_legs_per_page is not None
+                and s.parlay_legs_per_page not in LEGS_PER_PAGE_CHOICES):
+            raise HTTPException(400, "parlay_legs_per_page must be "
+                                + " or ".join(map(str, LEGS_PER_PAGE_CHOICES)))
 
         if s.rotate_seconds is not None:
             state.rotate_seconds = max(2.0, min(120.0, s.rotate_seconds))
@@ -1128,6 +1133,8 @@ def create_app(state, display, queue) -> FastAPI:
             state.include_finished = s.include_finished
         if s.bets_in_rotation is not None:
             state.bets_in_rotation = s.bets_in_rotation
+        if s.parlay_legs_per_page is not None:
+            state.parlay_legs_per_page = s.parlay_legs_per_page
         if s.schedule_with_live is not None:
             state.schedule_with_live = {sp: bool(s.schedule_with_live.get(sp,
                                        state.schedule_with_live.get(sp, False)))

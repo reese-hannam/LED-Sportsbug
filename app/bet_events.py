@@ -27,7 +27,7 @@ ticket, so which parlay you're looking at is never a guess.
 
 from dataclasses import dataclass, field
 
-from .bets import Bet, Parlay, Progress, HIT, LIVE, PENDING, BUSTED
+from .bets import Bet, Parlay, Progress, HIT, LIVE, PENDING, BUSTED, LEGS_PER_PAGE as _LEGS
 from .sources.base import trim_oldest
 
 # Dedupe keys remembered. One per progress step per bet, so a season of
@@ -63,9 +63,9 @@ DURATION = {PARLAY_HIT: 9.0, BET_HIT: 5.5, LEG_HIT: 5.0, PROGRESS: 3.5}
 MIN_DURATION = 3.0
 MAX_DURATION = 20.0
 
-# Legs per whole-parlay screen. Four is what fits at 128x64 while staying
-# readable across a room; a fifth line would mean a smaller font.
-LEGS_PER_PAGE = 4
+# Legs per whole-parlay screen, unless the person picked otherwise -- see
+# bets.LEGS_PER_PAGE_CHOICES.
+LEGS_PER_PAGE = _LEGS
 DEFAULT_PAGE_SECONDS = 4.0
 
 STYLE_FULL = "full"
@@ -106,6 +106,7 @@ class BetEvent:
     # screen, each page held `page_seconds`.
     parlay_legs: list = field(default_factory=list)
     page_seconds: float = 0.0
+    legs_per_page: int = LEGS_PER_PAGE
     detail: dict = field(default_factory=dict)
 
     @property
@@ -113,7 +114,7 @@ class BetEvent:
         """How many screens a ticket card pages through."""
         if not self.parlay_legs:
             return 0
-        return -(-len(self.parlay_legs) // LEGS_PER_PAGE)   # ceil
+        return -(-len(self.parlay_legs) // self.legs_per_page)   # ceil
 
     def moved_ids(self) -> set:
         """Bet ids this card is about, for highlighting on a ticket card."""
@@ -248,7 +249,7 @@ def sequence(events: list[BetEvent], book) -> list[BetEvent]:
 
 
 def add_tickets(events: list[BetEvent], book, by_bet: dict, page_seconds: float,
-                key_prefix: str) -> list[BetEvent]:
+                key_prefix: str, legs_per_page: int = LEGS_PER_PAGE) -> list[BetEvent]:
     """After each parlay's run of cards, the whole ticket -- once.
 
     Knowing a leg moved is half of what you want; the other half is whether the
@@ -278,7 +279,8 @@ def add_tickets(events: list[BetEvent], book, by_bet: dict, page_seconds: float,
                 ticket = _make(PARLAY_TICKET, run[0].bet, run[0].progress,
                                f"{key_prefix}:ticket:{pid}",
                                parlay=parlay, parlay_legs=progress,
-                               page_seconds=page_seconds, legs_total=len(legs),
+                               page_seconds=page_seconds, legs_per_page=legs_per_page,
+                               legs_total=len(legs),
                                legs_hit=sum(1 for p in progress if p.status == HIT))
                 ticket.duration = ticket.context_pages * page_seconds
                 ticket.detail["moved_ids"] = [e.bet.id for e in run]
@@ -329,7 +331,8 @@ class BetEventDetector:
                styles: dict | None = None, durations: dict | None = None,
                parlay_context: bool = False,
                page_seconds: float = DEFAULT_PAGE_SECONDS,
-               by_bet: dict | None = None) -> list[BetEvent]:
+               by_bet: dict | None = None,
+               legs_per_page: int = LEGS_PER_PAGE) -> list[BetEvent]:
         """Cards for whatever changed since the last call, in ticket order.
 
         `by_bet` is progress for every bet across sports, so a parlay mixing
@@ -381,7 +384,7 @@ class BetEventDetector:
         events = [e for e in events if e.style != STYLE_OFF]
         events = sequence(events, book)
         if parlay_context:
-            events = add_tickets(events, book, view, page_seconds, "box")
+            events = add_tickets(events, book, view, page_seconds, "box", legs_per_page)
         return events
 
     def _parlay_events(self, book, view, styles=None, durations=None) -> list[BetEvent]:

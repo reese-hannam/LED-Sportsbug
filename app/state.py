@@ -13,7 +13,7 @@ import uuid
 
 from . import config
 from .config import SPORTS
-from .bets import BetBook, parlay_status, goal_text
+from .bets import BetBook, parlay_status, goal_text, LEGS_PER_PAGE_CHOICES
 from .fantasy import FantasyBook
 from .fantasy_events import (CATEGORIES as F_CATEGORIES, DEFAULT_STYLES as F_STYLES,
                              CATEGORY_LABEL as F_LABEL, DURATION as F_DURATION,
@@ -163,6 +163,8 @@ class AppState:
         # either way; this is only whether bets also get screen time.
         self.bets_in_rotation = True
         self.parlay_page_seconds = B_PAGE_SECONDS
+        # Legs on one parlay screen: 4, or 3 to read from further away.
+        self.parlay_legs_per_page = B_LEGS_PER_PAGE
         self._bet_progress: list = []
         self._bet_progress_by_sport: dict[str, list] = {}
         self._bet_delay_buffer = DelayBuffer()
@@ -290,6 +292,7 @@ class AppState:
             "bet_progress_pace": self.bet_progress_pace,
             "bets_in_rotation": self.bets_in_rotation,
             "parlay_page_seconds": self.parlay_page_seconds,
+            "parlay_legs_per_page": self.parlay_legs_per_page,
             "lifestyle_mode": self.lifestyle_mode,
             "lifestyle_alerts": self.lifestyle_alerts,
             "clock_enabled": self.clock_enabled,
@@ -384,6 +387,8 @@ class AppState:
                                              self.parlay_page_seconds))))
         except (TypeError, ValueError):
             pass
+        if data.get("parlay_legs_per_page") in LEGS_PER_PAGE_CHOICES:
+            self.parlay_legs_per_page = data["parlay_legs_per_page"]
         for key, cats, styles, durations, defaults in (
             ("fantasy", F_CATEGORIES, self.fantasy_styles, self.fantasy_durations, F_DURATION),
             ("bet", B_CATEGORIES, self.bet_styles, self.bet_durations, B_DURATION),
@@ -1228,7 +1233,8 @@ class AppState:
             "bet_progress_pace": self.bet_progress_pace,
             "bets_in_rotation": self.bets_in_rotation,
             "parlay_page_seconds": self.parlay_page_seconds,
-            "parlay_legs_per_page": B_LEGS_PER_PAGE,
+            "parlay_legs_per_page": self.parlay_legs_per_page,
+            "parlay_legs_choices": list(LEGS_PER_PAGE_CHOICES),
             "duration_range": [MIN_DURATION, MAX_DURATION],
             "network": self.network,
             "lifestyle_mode": self.lifestyle_mode,
