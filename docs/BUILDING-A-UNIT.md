@@ -22,6 +22,7 @@ Use a good-quality, name-brand card (A1 or A2 rated). Cheap cards are the most c
 
 ```bash
 ssh <you>@sportsbug.local
+sudo apt-get update && sudo apt-get install -y git
 git clone -b commercial https://github.com/reese-hannam/LED-Sportsbug.git led-sports-bug
 cd led-sports-bug
 sudo bash deploy/install-pi.sh
