@@ -1606,8 +1606,13 @@ function wifiDetail(net) {
 
 function wifiJoin(n) {
   const sh = sheet({title: n.ssid, right: '<button class="btn primary small" data-w="join">Join</button>',
-    body: `${n.secured ? `<div class="group"><div class="row"><input class="field" id="wf-pass" type="password" placeholder="Wi-Fi password" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>` : ''}
-      <p class="foot">If you're on the SPORTSBUG hotspot, your phone will disconnect while the panel switches. Rejoin your Wi-Fi and open sportsbug.local.</p>`});
+    body: `${n.secured ? `<div class="group"><div class="row"><input class="field" id="wf-pass" type="password" placeholder="Wi-Fi password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+      <div class="row"><span class="label">Show password</span>${sw(false, 'id="wf-show" aria-label="Show password"')}</div></div>
+      <p class="foot">Passwords are case-sensitive.</p>` : ''}
+      <p class="foot">If you're on the SportsBug Setup network, your phone will disconnect while the panel switches. Rejoin your Wi-Fi and open sportsbug.local.</p>`});
+  sh.el.addEventListener('change', e => {
+    if (e.target.id === 'wf-show') $('#wf-pass', sh.el).type = e.target.checked ? 'text' : 'password';
+  });
   sh.el.addEventListener('click', async e => {
     const b = e.target.closest('[data-w="join"]');
     if (!b || b.disabled) return;
