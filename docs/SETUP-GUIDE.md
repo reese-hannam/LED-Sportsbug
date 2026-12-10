@@ -90,6 +90,7 @@ If your power goes out, you don't need to do anything. Your router may take a fe
 | The panel is dark | Check that both ends of the power supply are pushed all the way in. Unplug for 10 seconds, then plug back in. |
 | NO WIFI won't go away | Follow Steps 2 and 3. Make sure you're picking a 2.4 GHz network. |
 | NOT JOINED, WRONG PASSWORD | Rejoin SportsBug Setup and type your Wi-Fi password again. Passwords are case-sensitive. |
+| NOT JOINED, NEEDS WPA2 | Your router is set to WPA3 only, which the SportsBug can't use. In your router's settings, change the Wi-Fi security to **WPA2/WPA3** (sometimes called "WPA2/WPA3 Personal" or "transition mode"). On an iPhone hotspot, turn on **Maximize Compatibility**. Then try again. |
 | NOT JOINED, NOT IN RANGE | Move the SportsBug closer to your router, then try again. |
 | `sportsbug.local` won't open | Make sure your phone is on the same Wi-Fi as the SportsBug. Use the address shown on the panel, or under **Settings → About**. |
 | Scores aren't showing | The panel shows games when they're scheduled. In the off-season there may be nothing to show. Check that the sport is turned on under **Sports**. |

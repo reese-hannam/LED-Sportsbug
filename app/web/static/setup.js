@@ -165,7 +165,7 @@ const STEP = {
           ${p.secured ? `<div class="row"><input class="field" id="su-pass" type="password" placeholder="${p.manual ? 'Wi-Fi password (if it has one)' : 'Wi-Fi password'}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
           <div class="row setup-show"><span class="label">Show password</span>${sw(false, 'id="su-show" data-su-show="1" aria-label="Show password"')}</div>` : ''}
         </div>
-        <p class="setup-note">Passwords are case-sensitive. The SportsBug works with 2.4 GHz Wi-Fi, which almost every home router provides.</p>
+        <p class="setup-note">Passwords are case-sensitive. The SportsBug works with 2.4 GHz Wi-Fi, which almost every home router provides. If your router is set to WPA3 only, switch it to WPA2/WPA3.</p>
         <div class="setup-nav"><button class="btn quiet" data-su="unpick">Back</button>
           <button class="btn primary" data-su="join">Join</button></div>`;
     }
