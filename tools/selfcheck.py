@@ -1209,7 +1209,7 @@ def check_hotspot():
 
     # Joining: a WPA2/WPA3 network is joined as WPA2 (the Pi's chip fails
     # WPA3), and a failed join never deletes a saved network that worked.
-    def join_case(join_ok):
+    def join_case(join_ok, security="WPA2 WPA3"):
         profiles = {"Home": "Home"}   # name -> ssid: the working saved one
         log = []
 
@@ -1228,7 +1228,7 @@ def check_hotspot():
         wifi._run = nm
         wifi.stop_hotspot = lambda: True
         wifi.start_hotspot = lambda: (log.append(["HOTSPOT"]), (True, ""))[1]
-        wifi._await_network = lambda ssid, timeout=0: {"ssid": ssid, "security": "WPA2 WPA3",
+        wifi._await_network = lambda ssid, timeout=0: {"ssid": ssid, "security": security,
                                                         "signal": 70, "secured": True}
         wifi._saved_profiles = lambda: list(profiles)
         wifi._ssid_of = lambda name: profiles.get(name, name)
@@ -1250,6 +1250,9 @@ def check_hotspot():
         check("wifi/failed join keeps the network that worked",
               not ok and "Home" in profiles and "Home (new)" not in profiles, profiles)
         check("wifi/failed join says the password didn't work", "didn't work" in why, why)
+        ok, why, profiles, log = join_case(False, security="WPA3")
+        check("wifi/WPA3-only failure says WPA3, not wrong password",
+              not ok and "WPA3 only" in why and "WPA2/WPA3" in why, why)
     finally:
         (wifi._run, wifi.stop_hotspot, wifi.start_hotspot, wifi._await_network,
          wifi._saved_profiles, wifi._ssid_of, wifi._wait_online, wifi.status,

@@ -415,6 +415,7 @@ def _connect(ssid: str, password: str | None) -> tuple[bool, str]:
 
     existing = _profiles_for(ssid)
     trial = None
+    km = None
     if password:
         # A NEW profile, made alongside any saved one rather than in place of
         # it. Deleting the saved one first meant a typo -- or anything else
@@ -464,6 +465,13 @@ def _connect(ssid: str, password: str | None) -> tuple[bool, str]:
     lowered = (out or "").lower()
     if ok:
         why = f"Joined {ssid} but it never gave the panel an address."
+    elif password and km == "sae":
+        # A WPA3-only network. The Pi's Wi-Fi chip can't do the WPA3 handshake,
+        # and NetworkManager reports that exactly like a wrong password, so a
+        # person would retype a correct one forever. Tell them the real fix.
+        why = (f"{ssid} uses WPA3 only, which the panel's Wi-Fi can't join. If the "
+               "password is right, turn on WPA2/WPA3 mode on the router, or "
+               "Maximize Compatibility on an iPhone hotspot.")
     elif net is None and password:
         why = f"Couldn't see {ssid} from here — is it in range?"
     elif any(w in lowered for w in ("secrets", "password", "802-1x", "psk", "authentication")):
