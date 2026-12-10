@@ -1254,7 +1254,8 @@ const selected = new Set();
 function renderPicks(s) {
   const el = $('#tab-picks');
   const key = JSON.stringify([picksPane, selecting, [...selected], s.bets, s.parlays, s.replay_id, s.bet_styles,
-    s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.bet_progress_pace, s.fantasy,
+    s.bet_durations, s.bets_in_rotation, s.parlay_context, s.parlay_page_seconds, s.parlay_legs_per_page,
+    s.bet_progress_pace, s.fantasy,
     s.fantasy_styles, s.fantasy_durations, s.active_sports, s.lifestyle_mode]);
   paint(el, key, () => `
     <div class="head"><h1>Picks</h1>
