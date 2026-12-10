@@ -1253,6 +1253,9 @@ def check_hotspot():
         ok, why, profiles, log = join_case(False, security="WPA3")
         check("wifi/WPA3-only failure says WPA3, not wrong password",
               not ok and "WPA3 only" in why and "WPA2/WPA3" in why, why)
+        from app.render import setup_screen as ss
+        check("wifi/panel says NEEDS WPA2 for WPA3-only", ss._reason(why) == "NEEDS WPA2",
+              ss._reason(why))
     finally:
         (wifi._run, wifi.stop_hotspot, wifi.start_hotspot, wifi._await_network,
          wifi._saved_profiles, wifi._ssid_of, wifi._wait_online, wifi.status,
