@@ -45,6 +45,8 @@ def draw_no_wifi_alt(canvas, url: str) -> None:
 def _reason(detail: str) -> str:
     """The failure, in the few words a panel can show across a room."""
     d = (detail or "").lower()
+    if "wpa3" in d:            # before "password": this message mentions both
+        return "NEEDS WPA2"
     if "password" in d:
         return "WRONG PASSWORD"
     if "range" in d or "see " in d:
