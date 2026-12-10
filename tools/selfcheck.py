@@ -969,6 +969,11 @@ class NullCanvas:
 
 def check_budget():
     section("FRAME BUDGET")
+    if not EMULATE:
+        # Same reason as RENDER: the real DrawText only takes a real canvas.
+        # This is a laptop-side estimate anyway -- see pi_factor below.
+        print("  skipped: needs the emulator. Run it on the laptop.")
+        return
     canvas, theme = NullCanvas(), Theme()
     weather = WEATHER_SAMPLES[0]
     entry = _countdowns()[0]
