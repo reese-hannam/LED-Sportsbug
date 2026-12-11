@@ -1470,11 +1470,30 @@ def check_weeks():
     check("rotation/upcoming off: only last week's scores", ids == ["old"], str(ids))
     st.include_finished = True
     ids = slate(game("thu", "MIN", "NE", PRE))
-    check("rotation/include finished keeps last week's results", ids == ["old", "thu"], str(ids))
+    check("rotation/include finished never brings back upcoming games", ids == ["old"], str(ids))
     ids = slate(game("sun", "BUF", "CLE", FINAL), game("mnf", "PIT", "BAL", PRE))
-    check("rotation/include finished mid-week: this week only",
-          sorted(ids) == ["mnf", "sun"], str(ids))
+    check("rotation/include finished mid-week: this week's scores", ids == ["sun"], str(ids))
+    st.recap = {**st.recap, "nfl": False}
+
+    # The Thursday night bug: with "include finished" on, a live game used to
+    # rotate with the whole week's schedule. Live means live -- upcoming games
+    # only with "keep showing upcoming games during live games".
+    st.schedule_mode = True
+    ids = slate(game("tnf", "MIN", "NE", LIVE), game("sun1", "BUF", "CLE", PRE),
+                game("sun2", "KC", "DEN", PRE))
+    check("rotation/include finished on, one game live: just that game", ids == ["tnf"], str(ids))
+    ids = slate(game("early", "BUF", "CLE", FINAL), game("late", "KC", "DEN", LIVE),
+                game("snf", "PIT", "BAL", PRE))
+    check("rotation/include finished on during a live game: finals and live, not upcoming",
+          ids == ["early", "late"], str(ids))
+    st.schedule_with_live = {**st.schedule_with_live, "nfl": True}
+    ids = slate(game("tnf", "MIN", "NE", LIVE), game("sun1", "BUF", "CLE", PRE))
+    check("rotation/upcoming during live games still works", ids == ["tnf", "sun1"], str(ids))
+    st.schedule_with_live = {**st.schedule_with_live, "nfl": False}
     st.include_finished = False
+    ids = slate(game("early", "BUF", "CLE", FINAL), game("late", "KC", "DEN", LIVE),
+                game("snf", "PIT", "BAL", PRE))
+    check("rotation/a live game alone when both are off", ids == ["late"], str(ids))
     st.schedule_mode, st.recap = True, {**st.recap, "nfl": False}
 
     st.favorites_only = {**st.favorites_only, "nfl": True}
