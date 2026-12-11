@@ -1176,7 +1176,7 @@ function renderSports(s) {
     <h2>Display</h2>
     <div class="group">
       ${sliderRow('Time on each game', s.rotate_seconds, FMT.secs, 2, 60, 1, 'data-set="rotate_seconds"')}
-      ${row('Include finished games', sw(s.include_finished, 'data-ch="set" data-key="include_finished"'))}
+      ${row('Include finished games<small>Adds games that already ended. Upcoming games follow the settings above.</small>', sw(s.include_finished, 'data-ch="set" data-key="include_finished"'))}
       <div class="row stack"><div class="top"><span>Team logos</span></div>
         <div class="chips">${sports.map(sp => `<button class="chip" data-act="map" data-key="show_logos" data-sport="${sp}"
           aria-pressed="${!!(s.show_logos || {})[sp]}" ${(s.logo_counts || {})[sp] ? '' : 'disabled title="No logos installed"'}>${SPORT_SHORT[sp]}</button>`).join('')}</div></div>

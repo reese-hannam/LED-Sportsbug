@@ -789,18 +789,22 @@ class AppState:
         plus the NFL's week ahead, and specifically NOT the rest of today's
         baseball. Off by default, because the usual reason this is on a wall
         during a game is to watch THAT game.
+
+        `include_finished` ADDS games that have already ended on this slate.
+        It never brings back upcoming games: those follow `schedule_mode` and
+        `schedule_with_live` alone. It used to return the whole slate, which
+        skipped the live rule entirely -- a Thursday night game rotated with
+        all of Sunday's schedule, and only pinning it kept the screen on it.
         """
         blocks = self._blocks()
         sports = self.active_sports
         everything = [g for b in blocks for g in b]
         recap = self.recap_games()
-        if self.include_finished:
-            # Everything on the slate -- plus last week's results, which are a
-            # separate list and would otherwise never show in this mode.
-            out = []
-            for sport, b in zip(sports, blocks):
-                out += self._earlier(sport, b, recap) + self._focus(sport, b)
-            return out
+
+        def finished(sport, b):
+            if not self.include_finished:
+                return []
+            return self._focus(sport, [g for g in b if g.state == FINAL])
 
         live = [g for b in blocks for g in b if g.is_live]
         if live:
@@ -813,7 +817,7 @@ class AppState:
             # rotation flipping league every ten seconds.
             out = []
             for sport, b in zip(sports, blocks):
-                out += [g for g in b if g.is_live]
+                out += finished(sport, b) + [g for g in b if g.is_live]
                 if self.schedule_with_live.get(sport):
                     out += self._focus(sport, [g for g in b if g.state == PRE])
             return out or live
@@ -826,7 +830,7 @@ class AppState:
             if sport in WEEKLY_SPORTS and finals:
                 out += self._focus(sport, finals)
             else:
-                out += self._earlier(sport, b, recap)
+                out += self._earlier(sport, b, recap) + finished(sport, b)
             if self.schedule_mode:
                 out += self._focus(sport, [g for g in b if g.state == PRE])
         return out or everything
