@@ -652,7 +652,8 @@ def check_render(quick=False):
     # Legs per parlay screen: both layouts on every page, the ticket card
     # following the setting, and a whole leg drawn in ONE color -- before the
     # game that's white, not the grey numbers beside white names it used to be.
-    from app.bets import LEGS_PER_PAGE_CHOICES, PENDING, evaluate
+    from app.bets import LEGS_PER_PAGE_CHOICES, LIVE, PENDING, evaluate
+    from app.render.widgets import WHITE as _WHITE
     from app.render import bets_page
     progs = [by[b.id] for b in legs] + [by[under.id]]
     for per in LEGS_PER_PAGE_CHOICES:
@@ -687,7 +688,17 @@ def check_render(quick=False):
         bets_page.draw_parlay(c, parlay, pre, page=0, per_page=per)
         rows = {rgb for (x, y), rgb in c.px.items() if 14 <= y <= 57 and any(rgb)}
         check(f"render/{per}-leg parlay before kickoff is all white",
-              rows == {bets_page.STATUS_COLOR[PENDING]} and min(rows.pop()) >= 200, rows)
+              rows <= {bets_page.STATUS_COLOR[PENDING], _WHITE}
+              and min(min(c) for c in rows) >= 200, rows)
+        # Live: names stay white, only the numbers (and marks) turn yellow.
+        live = [evaluate(p.bet, 1, False) for p in progs]
+        c = _Colors()
+        bets_page.draw_parlay(c, parlay, live, page=0, per_page=per)
+        rows = {rgb for (x, y), rgb in c.px.items() if 14 <= y <= 57 and any(rgb)}
+        lit = {rgb for (x, y), rgb in c.px.items() if 14 <= y <= 57 and x < 40 and x > 10}
+        check(f"render/{per}-leg parlay live: white names, yellow numbers",
+              _WHITE in rows and bets_page.STATUS_COLOR[LIVE] in rows
+              and lit == {_WHITE}, (rows, lit))
     for style, teams in itertools.product(("full", "banner"),
                                           (["Yung Gunz"], ["Yung Gunz", "The Other League"])):
         fe = FantasyEvent(kind="touch", athlete_id="1", player_name="Christian McCaffrey",

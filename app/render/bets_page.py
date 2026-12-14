@@ -242,10 +242,10 @@ def draw_parlay(canvas, parlay, legs, page=None, highlight=(), per_page=LEGS_PER
 
     `per_page` is the person's legs-per-screen setting (see _LEG_LAYOUT).
 
-    A whole leg -- mark, name, stat and number -- is one color, its status:
-    white before the game, yellow while it's live, green once it hits, red if
-    it's dead. One color per line reads at a glance; the old white names
-    beside colored numbers made every row look half-lit.
+    Names are always white; the NUMBERS carry the status -- white before the
+    game, yellow while it's live, green once it hits, red if it's dead -- and
+    so do each leg's mark and the header's leg count. Before the game the
+    numbers used to be grey, which is what made rows look half-lit.
     """
     per_page = per_page if per_page in _LEG_LAYOUT else LEGS_PER_PAGE
     leg_font, first_y, step, band_up, band_h = _LEG_LAYOUT[per_page]
@@ -258,7 +258,7 @@ def draw_parlay(canvas, parlay, legs, page=None, highlight=(), per_page=LEGS_PER
     pages = page_count(legs, per_page)
 
     head_rgb = STATUS_COLOR.get(status, w.DIM)
-    w.text(canvas, f_head, 2, 9, head_rgb, (parlay.name or "PARLAY").upper()[:14])
+    w.text(canvas, f_head, 2, 9, w.WHITE, (parlay.name or "PARLAY").upper()[:14])
     w.text_right(canvas, f_small, 126, 9, head_rgb, f"{hit}/{len(legs)} LEGS")
     w.hline(canvas, 0, 127, 12, (40, 40, 40))
 
@@ -280,11 +280,11 @@ def draw_parlay(canvas, parlay, legs, page=None, highlight=(), per_page=LEGS_PER
 
         w.text(canvas, f_leg, 2, y, rgb, STATUS_MARK.get(prog.status, "."))
         if big:
-            w.text(canvas, f_leg, x, y, rgb,
+            w.text(canvas, f_leg, x, y, w.WHITE,
                    _fit_big(bet.player_name.upper(), bet.direction != "over",
                             f_leg, x, prog.display))
         else:
-            w.text(canvas, f_leg, x, y, rgb,
+            w.text(canvas, f_leg, x, y, w.WHITE,
                    _fit_label(bet.player_name.upper(), _stat_text(bet),
                               f_leg, x, f_leg, prog.display))
         w.text_right(canvas, f_leg, 126, y, rgb, prog.display)
