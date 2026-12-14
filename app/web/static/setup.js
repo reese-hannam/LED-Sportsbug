@@ -34,7 +34,7 @@ async function loadDevice() {
 // `at` is the step by NAME: the Wi-Fi step comes and goes as the panel goes
 // online and offline, so a position in the list would jump to another step.
 const SETUP = {el: null, at: 'welcome', step: 0, nets: null, scanning: false, picked: null, joining: null,
-               joinPrev: null, tz: null, dismissed: false};
+               joinPrev: null, tz: null, dismissed: false, later: false};
 
 function resetSetup() {
   Object.assign(SETUP, {at: 'welcome', step: 0, nets: null, scanning: false, picked: null, joining: null,
@@ -50,12 +50,27 @@ function phoneTimezone() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { return null; }
 }
 
+// Already set up, but the panel has lost its Wi-Fi -- a new router, a move, a
+// changed password. Anyone on the SportsBug Setup network is there to fix
+// exactly that, so the page opens straight onto picking a network instead of
+// leaving them to find Settings -> Wi-Fi in the regular app.
+function reconnecting(s) {
+  return !!(s && DEV && DEV.setup_done !== false);
+}
+
 function setupNeeded(s) {
-  return !!(s && DEV && DEV.setup_done === false && !SETUP.dismissed);
+  if (!s || !DEV) return false;
+  if (DEV.setup_done === false) return !SETUP.dismissed;
+  const net = s.network || {};
+  if (!net.hotspot) SETUP.later = false;   // next time it's back on the setup network, ask again
+  // Stay up through a join (the "rejoin your Wi-Fi" instructions) until the
+  // panel is back online.
+  return !SETUP.later && (!!net.hotspot || (!!SETUP.joining && !net.online));
 }
 
 function setupSteps(s) {
   const net = s.network || {};
+  if (reconnecting(s)) return ['wifi'];
   const steps = ['welcome'];
   // Wi-Fi first only while the panel is NOT online -- once it is, the phone
   // reaching this page over the home network is proof enough.
@@ -81,6 +96,9 @@ function showSetup(s) {
     // Back from joining the home network: the Wi-Fi part is done, so pick up
     // where it left off rather than at the welcome screen.
     if (SETUP.at === 'welcome' && (s.network || {}).just_joined) SETUP.at = 'time';
+    drawSetup(s);
+    enterStep();   // opening straight onto Wi-Fi: start the scan now
+    return;
   }
   drawSetup(s);
 }
@@ -88,6 +106,7 @@ function showSetup(s) {
 function hideSetup() {
   if (SETUP.el) SETUP.el.remove();
   SETUP.el = null;
+  setupKey = '';   // a new overlay starts empty, so it must draw even if nothing changed
   document.body.classList.remove('in-setup');
 }
 
@@ -115,7 +134,8 @@ function drawSetup(s, force) {
   setupKey = key;
   // Whatever was typed survives a redraw.
   const kept = $$('input[id], select[id]', SETUP.el).map(f => [f.id, f.value, f.checked]);
-  const dots = steps.map((_, i) => `<i class="${i === SETUP.step ? 'on' : i < SETUP.step ? 'done' : ''}"></i>`).join('');
+  const dots = steps.length < 2 ? '' :
+    steps.map((_, i) => `<i class="${i === SETUP.step ? 'on' : i < SETUP.step ? 'done' : ''}"></i>`).join('');
   const body = STEP[name](s);
   SETUP.el.innerHTML = `<div class="setup-card">
       <div class="setup-dots" aria-hidden="true">${dots}</div>
@@ -151,7 +171,7 @@ const STEP = {
         <p>Your phone will now drop off the SportsBug Setup network. That's expected.</p>
         <ol class="setup-list">
           <li>Open your phone's Wi-Fi settings and join <b>${esc(SETUP.joining)}</b> again.</li>
-          <li>Come back to this page at <b>http://sportsbug.local</b> to finish setup.</li>
+          <li>${reconnecting(s) ? 'To change settings, open' : 'Come back to this page at'} <b>http://sportsbug.local</b>${reconnecting(s) ? '. The panel goes back to scores by itself.' : ' to finish setup.'}</li>
           <li>If that address doesn't open, use the address shown on the panel.</li>
         </ol>
         <p class="setup-note">If the panel says NOT JOINED, rejoin <b>SportsBug Setup</b> (no password) and try again.</p>
@@ -171,8 +191,10 @@ const STEP = {
     }
     const failed = lj && lj.ok === false;
     const nets = SETUP.nets;
-    return `<h1>Connect to Wi-Fi</h1>
-      <p>Pick your home network so the SportsBug can get live scores.</p>
+    const again = reconnecting(s);
+    return `${again ? `<div class="setup-hero">${ICON_SETUP.wifi}</div>` : ''}<h1>Connect to Wi-Fi</h1>
+      <p>${again ? 'Your SportsBug isn\u2019t connected to Wi-Fi. Pick your network to get scores back.'
+        : 'Pick your home network so the SportsBug can get live scores.'}</p>
       ${failed ? `<div class="setup-alert">${esc(lj.detail || `Couldn't join ${lj.ssid}.`)}</div>` : ''}
       <div class="group">
         ${nets === null ? `<div class="row"><div class="label">Looking for networks…</div></div>` : ''}
@@ -181,7 +203,8 @@ const STEP = {
         ${nets && !nets.length ? `<div class="row"><div class="label">No networks found<small>Move the SportsBug closer to your router, then scan again.</small></div></div>` : ''}
         <button class="row" data-su="manual"><div class="label">Other network…<small>For a hidden network, or one not listed</small></div></button>
       </div>
-      <div class="setup-nav"><button class="btn quiet" data-su="back">Back</button>
+      <div class="setup-nav">${again ? '<button class="btn quiet" data-su="later">Not now</button>'
+          : '<button class="btn quiet" data-su="back">Back</button>'}
         <button class="btn" data-su="scan" ${SETUP.scanning ? 'disabled' : ''}>${SETUP.scanning ? 'Scanning…' : 'Scan again'}</button></div>`;
   },
 
@@ -272,6 +295,7 @@ async function setupClick(e) {
     case 'unpick': SETUP.picked = null; return drawSetup(S, true);
     case 'join': return setupJoin(b);
     case 'rejoin': SETUP.joining = null; return drawSetup(S, true);
+    case 'later': SETUP.later = true; hideSetup(); return render(true);
     case 'fav': return favSheet(b.dataset.sport);
     case 'mode': return save({lifestyle_mode: b.dataset.v === 'wall'});
   }
