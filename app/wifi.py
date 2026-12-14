@@ -255,11 +255,22 @@ def status() -> dict:
 
 def _just_joined() -> dict | None:
     """Right after a join from the setup page, the phone that did it has to
-    find the panel again on the new network. The panel shows the way."""
+    find the panel again on the new network. The panel shows the way -- until
+    the app reaches it (see found()), or JOINED_NOTICE_SECONDS at the most."""
     j = _last_join
-    if j and j.get("ok") and time.time() - j["at"] < JOINED_NOTICE_SECONDS:
+    if (j and j.get("ok") and not j.get("found")
+            and time.time() - j["at"] < JOINED_NOTICE_SECONDS):
         return {"ssid": j["ssid"], "at": j["at"]}
     return None
+
+
+def found() -> None:
+    """The app reached the panel on the network it just joined. Without this
+    the CONNECTED screen stayed up its full five minutes after the phone had
+    already found the panel, which looked like it was stuck."""
+    j = _last_join
+    if j and j.get("ok"):
+        j["found"] = True
 
 
 def _list_networks(rescan: bool) -> list[dict]:

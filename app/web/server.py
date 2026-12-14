@@ -258,6 +258,14 @@ def create_app(state, display, queue) -> FastAPI:
 
     @app.get("/api/state")
     def get_state():
+        # The app reaching the panel over its new network means whoever just
+        # joined it from the setup page has found it again: the panel can stop
+        # showing CONNECTED / NOW OPEN and get on with scores.
+        net = state.network or {}
+        if net.get("just_joined") and not net.get("hotspot"):
+            from .. import wifi
+            wifi.found()
+            state.set_network({**net, "just_joined": None})   # now, not at the next poll
         return state.snapshot(
             now_showing=display.get("current_id"),
             alert_info=display.get("alert"),
