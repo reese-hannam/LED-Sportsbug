@@ -1318,6 +1318,22 @@ def check_hotspot():
          wifi._wifi_device) = saved_more
         wifi._forget_known_cache()
 
+    # After a join the panel says where to find it, and stops once the app
+    # has found it -- not five minutes later regardless.
+    saved_join = wifi._last_join
+    try:
+        wifi._record("Home", True, "Joined Home.")
+        shown_before = wifi._just_joined() is not None
+        wifi.found()
+        check("wifi/CONNECTED screen ends once the app finds the panel",
+              shown_before and wifi._just_joined() is None, wifi._last_join)
+        wifi._record("Home", False, "The password for Home didn't work.")
+        wifi.found()
+        check("wifi/a failed join's report isn't cleared by found()",
+              wifi.last_join() is not None and not wifi._last_join.get("found"), wifi._last_join)
+    finally:
+        wifi._last_join = saved_join
+
     from app.render import setup_screen
     for pw, want in ((None, "NO PASSWORD"), ("scoreboard", "PW scoreboard")):
         shown = []
