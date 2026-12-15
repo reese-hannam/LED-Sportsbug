@@ -102,6 +102,19 @@ PANEL_TYPE = os.getenv("MATRIX_PANEL_TYPE", "FM6126A")
 # visible flicker, so it is off by default rather than silently degrading.
 NO_HARDWARE_PULSE = _env_flag("MATRIX_NO_HW_PULSE") or False
 
+# Refresh tuning, for a panel that flickers when the picture changes. All unset
+# by default, which leaves the library's own values (11 PWM bits, 130 ns, no
+# cap). The refresh runs on its own core, but the app drawing the next screen
+# on the other cores still competes for the memory bus, and a refresh that
+# slows for a moment shows as a flicker. Fewer PWM bits means less to send per
+# refresh, a longer LSB tolerates jitter, and a cap at a rate the Pi can always
+# hold keeps the refresh steady instead of dipping. MATRIX_SHOW_REFRESH=1
+# prints the live refresh rate, for tuning by eye.
+PWM_BITS = _env_int("MATRIX_PWM_BITS", 0)            # 1-11; 0 = library default
+PWM_LSB_NS = _env_int("MATRIX_PWM_LSB_NS", 0)        # 0 = library default (130)
+LIMIT_REFRESH_HZ = _env_int("MATRIX_LIMIT_REFRESH", 0)
+SHOW_REFRESH = _env_flag("MATRIX_SHOW_REFRESH") or False
+
 WIDTH = PANEL_COLS * CHAIN
 HEIGHT = PANEL_ROWS
 
@@ -151,6 +164,15 @@ def create_matrix(brightness: int = 60) -> RGBMatrix:
             opts.disable_hardware_pulsing = True
         except AttributeError:
             pass
+    for name, value in (("pwm_bits", PWM_BITS if 1 <= PWM_BITS <= 11 else 0),
+                        ("pwm_lsb_nanoseconds", PWM_LSB_NS),
+                        ("limit_refresh_rate_hz", LIMIT_REFRESH_HZ),
+                        ("show_refresh_rate", SHOW_REFRESH)):
+        if value:
+            try:
+                setattr(opts, name, value)
+            except AttributeError:
+                pass  # emulator or an older binding: keep its default
     # The C library drops to a normal user after grabbing GPIO, which severs
     # the process from the venv's privileges it still needs; the service file
     # runs as root deliberately instead.
@@ -165,6 +187,12 @@ def describe() -> str:
     extra = f", {PANEL_TYPE}" if PANEL_TYPE else ""
     if NO_HARDWARE_PULSE:
         extra += ", no-hw-pulse"
+    if 1 <= PWM_BITS <= 11:
+        extra += f", {PWM_BITS} pwm bits"
+    if PWM_LSB_NS:
+        extra += f", lsb {PWM_LSB_NS}ns"
+    if LIMIT_REFRESH_HZ:
+        extra += f", refresh cap {LIMIT_REFRESH_HZ}Hz"
     return (f"panel {WIDTH}x{HEIGHT} via {HARDWARE_MAPPING} "
             f"(chain {CHAIN}, slowdown {GPIO_SLOWDOWN}{extra})")
 

@@ -418,7 +418,8 @@ sudo systemctl restart sportsbug
 |---|---|
 | **Panel completely black, no errors** | Almost always the driver chip. FM6126A panels ignore all data until they get a startup sequence, and the log shows no error either way. Check `MATRIX_PANEL_TYPE` first, then the ribbon direction (into panel 1's **IN**), then panel power. |
 | Bottom half mirrors the top | The adapter's E-line jumper isn't set for 64-row panels |
-| Sparkles, ghosting or flicker | Raise `MATRIX_SLOWDOWN` |
+| Sparkles or ghosting | Raise `MATRIX_SLOWDOWN` |
+| Flicker right around a screen change | Try `MATRIX_PWM_BITS=9`, then `MATRIX_PWM_LSB_NS=200`, then `MATRIX_LIMIT_REFRESH=120` in `/etc/default/sportsbug` (see the notes in that file) |
 | Pi reboots when the panel lights up | Shared power supply. Give the Pi its own. `vcgencmd get_throttled` should read `0x0`. |
 | `sportsbug.local` doesn't open | Make sure the phone is on the same Wi-Fi. On Android, use the Pi's IP address (`hostname -I` on the Pi, or your router's device list). |
 | Panel says `NO WIFI` | It's in hotspot mode. See [Taking it somewhere new](#taking-it-somewhere-new). |
