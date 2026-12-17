@@ -18,8 +18,15 @@ from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import (CondPageBreak, Image, Paragraph, SimpleDocTemplate,
-                                Spacer, Table, TableStyle)
+from reportlab.platypus import (
+    CondPageBreak,
+    Image,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "docs", "SETUP-GUIDE.md")
@@ -36,7 +43,7 @@ W, H = letter
 MARGIN = 0.75 * inch
 BODY_W = W - 2 * MARGIN
 
-base = dict(fontName="Helvetica", fontSize=10.5, leading=15, textColor=INK, alignment=TA_LEFT)
+base = {"fontName": "Helvetica", "fontSize": 10.5, "leading": 15, "textColor": INK, "alignment": TA_LEFT}
 ST = {
     "title": ParagraphStyle("title", **{**base, "fontName": "Helvetica-Bold", "fontSize": 30, "leading": 34}),
     "subtitle": ParagraphStyle("subtitle", **{**base, "fontSize": 13, "leading": 18, "textColor": MUTED}),
@@ -66,7 +73,7 @@ def inline(text: str) -> str:
 def table(rows: list[list[str]]):
     ncol = len(rows[0])
     widths = [BODY_W * 0.32, BODY_W * 0.68] if ncol == 2 else [BODY_W / ncol] * ncol
-    data = [[Paragraph(("<b>%s</b>" % inline(c)) if i == 0 else inline(c), ST["cell"]) for c in r]
+    data = [[Paragraph(f"<b>{inline(c)}</b>" if i == 0 else inline(c), ST["cell"]) for c in r]
             for i, r in enumerate(rows)]
     t = Table(data, colWidths=widths, repeatRows=1)
     t.setStyle(TableStyle([
@@ -195,7 +202,8 @@ def footer(canvas, doc):
 
 
 def main():
-    md = open(SRC, encoding="utf-8").read()
+    with open(SRC, encoding="utf-8") as f:
+        md = f.read()
     doc = SimpleDocTemplate(OUT, pagesize=letter, leftMargin=MARGIN, rightMargin=MARGIN,
                             topMargin=MARGIN, bottomMargin=0.8 * inch,
                             title="SportsBug Setup and User Guide", author="SportsBug")
