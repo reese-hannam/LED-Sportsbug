@@ -33,7 +33,10 @@ Off a Pi -- a laptop, or any machine without nmcli -- every call reports
 "unsupported" rather than failing, so the app runs normally in development.
 """
 
+import fcntl
 import shutil
+import socket
+import struct
 import subprocess
 import threading
 import time
@@ -90,9 +93,17 @@ STATION_PATIENCE_SECONDS = 900
 ACTIVITY_SECONDS = 240
 # How long the panel shows where to find it after joining a network.
 JOINED_NOTICE_SECONDS = 300
-# known() costs one nmcli call per saved profile; the watcher asks every ten
-# seconds, and the answer only changes when a join or forget runs.
-KNOWN_CACHE_SECONDS = 60
+# known() costs one nmcli call per saved profile, and the answer only changes
+# when a join or a forget runs -- both of which clear this cache themselves.
+# So the time limit is only a backstop, for a network added some other way.
+KNOWN_CACHE_SECONDS = 3600
+# Every nmcli run visibly dims the panel on a Pi 3: measured, each one costs a
+# handful of slow refresh frames, and the watcher used to make three of them
+# every ten seconds -- a dim every ten seconds. So while the network is up the
+# watcher reads the link straight from the kernel instead (see _link), which
+# starts no process, and asks nmcli again only when that changes -- or this
+# often, to catch anything the link alone can't show.
+RECHECK_SECONDS = 600
 
 _TIMEOUT = 25
 
@@ -615,6 +626,25 @@ def _retry_known(state) -> None:
     state.set_network({**status(), "known": known()})
 
 
+def _link(dev: str) -> tuple | None:
+    """(operstate, IPv4 address) of the Wi-Fi device, from the kernel, without
+    starting a process. None when it can't be read at all."""
+    try:
+        with open(f"/sys/class/net/{dev}/operstate") as f:
+            oper = f.read().strip()
+    except OSError:
+        return None
+    ip = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            packed = fcntl.ioctl(s.fileno(), 0x8915,  # SIOCGIFADDR
+                                 struct.pack("256s", dev[:15].encode()))
+            ip = socket.inet_ntoa(packed[20:24])
+    except OSError:
+        pass   # no address yet, or none at all
+    return oper, ip
+
+
 def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
     """Keep `state.network` current, and raise the hotspot when adrift.
 
@@ -637,8 +667,22 @@ def watch(state, stop_event, grace=GRACE_SECONDS, interval=10.0):
 
     offline_since = None
     hotspot_since = time.time()
+    # (link, when, status, last join) from the last full check that found the
+    # network up. While the link still reads the same, that status still
+    # holds -- unless a join has finished since: one to another network on
+    # the same router can come back with the very same address.
+    trusted = None
     while not stop_event.is_set():
-        current = status()
+        link = _link(_wifi_device())
+        busy = _joining.is_set() or _retrying.is_set()
+        if (trusted and not busy and link is not None and link == trusted[0]
+                and time.time() - trusted[1] < RECHECK_SECONDS and trusted[3] is _last_join):
+            current = {**trusted[2], "joining": False, "last_join": last_join(),
+                       "just_joined": _just_joined()}
+        else:
+            current = status()
+            trusted = ((link, time.time(), current, _last_join)
+                       if current["online"] and link is not None else None)
         # `known` rides along so the control center can render the whole Wi-Fi
         # panel from the state snapshot it already polls.
         state.set_network({**current, "known": known()})

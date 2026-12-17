@@ -1227,6 +1227,103 @@ def check_wall(quick=False):
 
 # -- assets -----------------------------------------------------------------
 
+
+def check_wifi_watch():
+    """The watcher reads the link from the kernel and runs nmcli only when the
+    link changes: every nmcli run dims a Pi 3's panel, and it used to run
+    three every ten seconds."""
+    section("WI-FI WATCHER")
+    from app import wifi
+    names = ("available", "_run", "status", "known", "_link", "_wifi_device", "RECHECK_SECONDS")
+    saved = {n: getattr(wifi, n) for n in names}
+    saved_join = wifi._last_join
+    full = {"n": 0, "online": True}
+    link = {"v": ("up", "192.168.1.23")}
+
+    def status():
+        full["n"] += 1
+        return {"supported": True, "online": full["online"], "hotspot": False, "ssid": "Home",
+                "ip": link["v"][1], "joining": False, "last_join": None, "just_joined": None}
+
+    class Stop:
+        def __init__(self, passes):
+            self.left = passes
+        def is_set(self):
+            return self.left <= 0
+        def wait(self, _secs):
+            self.left -= 1
+
+    class State:
+        def __init__(self):
+            self.seen = []
+        def set_network(self, net):
+            self.seen.append(net)
+
+    def passes(n, during=None):
+        full["n"] = 0
+        st, stop = State(), Stop(n)
+        if during:
+            real_wait = stop.wait
+            def wait(secs):
+                during(n - stop.left)
+                real_wait(secs)
+            stop.wait = wait
+        wifi.watch(st, stop, grace=10**6)
+        return full["n"] - 1, st   # minus the one-off check before the loop
+
+    try:
+        wifi.available = lambda: True
+        wifi._run = lambda args, timeout=None: (True, "")
+        wifi.status = status
+        wifi.known = lambda fresh=False: ["Home"]
+        wifi._link = lambda dev: link["v"]
+        wifi._wifi_device = lambda: "wlan0"
+        wifi._last_join = None
+
+        n, st = passes(6)
+        check("wifi watch/steady link: one nmcli check for six passes", n == 1, n)
+        check("wifi watch/steady link: every pass still reports online",
+              len(st.seen) == 6 and all(x["online"] and x["ssid"] == "Home" for x in st.seen), st.seen)
+
+        def change(i):
+            if i == 3:
+                link["v"] = ("up", "192.168.1.99")
+        n, st = passes(6, change)
+        check("wifi watch/address changes: checked again at once", n == 2 and st.seen[-1]["ip"] == "192.168.1.99", n)
+
+        def drop(i):
+            if i == 2:
+                link["v"] = ("dormant", None)
+                full["online"] = False
+        n, _ = passes(5, drop)
+        # Up for three passes (one check), then down for two (a check each).
+        check("wifi watch/link drops: checked at once, and every pass while down", n == 3, n)
+        full["online"] = True
+        link["v"] = ("up", "192.168.1.23")
+
+        def joined(i):
+            if i == 2:
+                wifi._record("Home-Guest", True, "joined")
+        n, _ = passes(5, joined)
+        check("wifi watch/a join finishes: checked again, even with the same address", n == 2, n)
+
+        wifi.RECHECK_SECONDS = 0
+        n, _ = passes(4)
+        check("wifi watch/recheck interval: a full check once it's up", n == 4, n)
+
+        wifi._link = lambda dev: None
+        wifi.RECHECK_SECONDS = saved["RECHECK_SECONDS"]
+        n, _ = passes(4)
+        check("wifi watch/link unreadable: falls back to nmcli every pass", n == 4, n)
+
+        check("wifi watch/known-networks cache is a backstop, not a poll",
+              saved and wifi.KNOWN_CACHE_SECONDS >= 600, wifi.KNOWN_CACHE_SECONDS)
+    finally:
+        for n_, v in saved.items():
+            setattr(wifi, n_, v)
+        wifi._last_join = saved_join
+
+
 def check_hotspot():
     """The setup hotspot is an OPEN 2.4 GHz network anything can join, never
     comes back by itself on boot, and a Pi whose NetworkManager won't make an
@@ -1740,6 +1837,7 @@ def main():
     check_weeks()
     check_nba()
     check_hotspot()
+    check_wifi_watch()
     check_assets()
 
     print()
