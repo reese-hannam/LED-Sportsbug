@@ -68,7 +68,17 @@ if [[ "${SPORTSBUG_SHIP_DETACHED:-}" != "1" ]]; then
   echo "== Continuing in the background (log: $LOG)"
   echo "   Your connection will drop. The Pi powers off by itself when done."
   : > "$LOG"
-  SPORTSBUG_SHIP_DETACHED=1 setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 < /dev/null &
+  # A system service of its own, NOT a background job of this shell. The
+  # detached run ends the builder's login sessions (below), and a
+  # `setsid nohup` child -- root or not -- still belongs to this SSH login's
+  # session, so ending the session killed the script with it: right after it
+  # stopped the panel, before it had wiped anything. The panel went dark,
+  # which looked like a power-off, and the unit came back on the builder's
+  # Wi-Fi with every setting intact.
+  systemd-run --quiet --collect --unit="sportsbug-ship-$(date +%s)" \
+    --setenv=SPORTSBUG_SHIP_DETACHED=1 --setenv=SUDO_USER="${SUDO_USER:-}" \
+    -p StandardInput=null -p StandardOutput="append:$LOG" -p StandardError="append:$LOG" \
+    /bin/bash "$REPO_DIR/deploy/prepare-for-shipping.sh" "$@"
   sleep 1
   exit 0
 fi
